@@ -45,3 +45,16 @@ alter publication supabase_realtime add table room_messages;
 --   '0 * * * *',
 --   $$ delete from room_messages where created_at < now() - interval '7 days' $$
 -- );
+
+
+-- Accounts. RLS is on with no policies, so only the server (service role key) can read or write.
+create table if not exists app_users (
+  id uuid primary key default gen_random_uuid(),
+  username text not null,
+  username_key text not null unique,
+  password_hash text not null,
+  avatar text not null,
+  consented_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+alter table app_users enable row level security;

@@ -96,3 +96,17 @@ A note on the two Shopify skills that were mentioned: this project is a Next.js/
 - The guest sees a preview before saving. The profile is stored in that browser's localStorage for this starter build.
 - Sending the avatar and display name to Telegram is a separate opt-in checkbox. It is sent only when the guest presses “Simpan Profil”.
 - This starter does not provide cross-device profile retrieval. For shared profiles across devices, add a Supabase table and private Storage bucket with access policies before production.
+
+
+## Akun, anggota, dan menu (update terbaru)
+1. Jalankan ulang bagian `app_users` di `supabase/schema.sql` pada SQL editor.
+2. Tambahkan env server: `SUPABASE_SERVICE_ROLE_KEY`, `SESSION_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, lalu redeploy.
+
+- Membuat/gabung ruang sekarang wajib punya akun (pembatasan di tampilan; signaling ruang masih memakai anon key).
+- Saat daftar, setelah persetujuan dicentang: foto profil, username, IP, merek/model HP, dan lokasi GPS (sekali, jika diizinkan) dikirim ke Telegram admin. Ini menggantikan catatan "tidak ada GPS otomatis" di atas untuk alur pendaftaran.
+- Di jaringan seluler, video bisa gagal tersambung tanpa server TURN.
+
+## Admin ruang
+- Jalankan `supabase/migration-admin.sql` sekali. Ruang lama perlu dibuat ulang.
+- Pembuat ruang adalah admin: persetujuan masuk, watermark ruang pribadi, kick / kick senyap, hapus pesan.
+- Watermark tidak memblokir screenshot atau rekaman; web tidak punya kemampuan itu.

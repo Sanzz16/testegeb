@@ -9,7 +9,12 @@ export type ChatMessage = {
   text: string;
   time: string;
   mine: boolean;
+  avatar: string;
 };
+
+export type Pending = { userId: string; username: string; avatar: string };
+
+export type Member = { id: string; userId: string; name: string; avatar: string; joinedAt: number; isMe: boolean };
 
 type QualityPreset = { width: number; height: number; frameRate: number; maxBitrate: number };
 
@@ -30,15 +35,11 @@ const ICE_SERVERS: RTCConfiguration = {
   ]
 };
 
-function nowLabel() {
-  return new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
-}
-
 /**
  * Handles the WebRTC peer connection (with the "perfect negotiation" pattern
  * so two guests connecting at almost the same time don't collide and silently
  * fail to show each other's video), screen sharing, data-saver mode, and
- * room chat backed by a Supabase table (so messages survive a refresh and
+ * room chat stored server-side (so messages survive a refresh and
  * both guests actually see the same history instead of per-browser state).
  */
 export function useRoomCall() {
@@ -55,6 +56,19 @@ export function useRoomCall() {
   const [status, setStatus] = useState("Buat ruang privat atau gabung dengan kode.");
   const [busy, setBusy] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [members, setMembers] = useState<Member[]>([]);
+  const peerIdRef = useRef("");
+  const [waiting, setWaiting] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [ownerId, setOwnerId] = useState("");
+  const [requireApproval, setRequireApproval] = useState(true);
+  const [privateMode, setPrivateMode] = useState(false);
+  const [pending, setPending] = useState<Pending[]>([]);
+  const roomRef = useRef("");
+  const sessionRef = useRef(0);
+  const channelKeyRef = useRef("");
+  const pollRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const identityRef = useRef({ name: "", avatar: "", userId: "" });
 
   const idRef = useRef(Math.random().toString(36).slice(2));
   const politeRef = useRef(true);
@@ -135,7 +149,27 @@ export function useRoomCall() {
     };
 
     pcRef.current = pc;
+
+    const stream = camStreamRef.current;
+    stream?.getTracks().forEach(track => {
+      // Keep screen share / virtual background if it was turned on before the peer arrived.
+      const outgoing = track.kind === "video"
+        ? displayStreamRef.current?.getVideoTracks()[0] ?? outgoingVideoTrackRef.current ?? track
+        : track;
+      pc.addTrack(outgoing, stream);
+    });
     return pc;
+  }
+
+  function resetPeer() {
+    pcRef.current?.close();
+    pcRef.current = null;
+    pendingCandidatesRef.current = [];
+    remoteDescSetRef.current = false;
+    makingOfferRef.current = false;
+    ignoreOfferRef.current = false;
+    setRemoteStream(null);
+    setPeerConnected(false);
   }
 
   async function handleSignal(payload: any) {
@@ -193,28 +227,145 @@ export function useRoomCall() {
     return stream;
   }
 
-  async function loadHistory(code: string) {
+  async function api(body: Record<string, unknown>) {
+    const res = await fetch("/api/room", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: roomRef.current, ...body })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Permintaan gagal.");
+    return data;
+  }
+
+  async function dropChannel() {
+    const channel = channelRef.current;
+    channelRef.current = null;
+    channelKeyRef.current = "";
+    peerIdRef.current = "";
+    resetPeer();
+    setMembers([]);
+    if (channel) await supabase?.removeChannel(channel);
+  }
+
+  /** Joins the signaling channel. The key is only handed out to accepted members. */
+  async function connect(key: string) {
     if (!supabase) return;
-    const { data } = await supabase
-      .from("room_messages")
-      .select("id, sender_id, name, body, created_at")
-      .eq("room_code", code)
-      .order("created_at", { ascending: true })
-      .limit(200);
-    if (data) {
-      setMessages(
-        data.map(row => ({
-          id: row.id,
-          name: row.name,
-          text: row.body,
-          time: new Date(row.created_at).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
-          mine: row.sender_id === idRef.current
+    await dropChannel();
+    channelKeyRef.current = key;
+    const channel = supabase.channel(`private-room-${key}`, {
+      config: { broadcast: { self: false }, presence: { key: idRef.current } }
+    });
+    channelRef.current = channel;
+    channel.on("broadcast", { event: "signal" }, ({ payload }: any) => {
+      if (channelRef.current === channel) void handleSignal(payload);
+    });
+    channel.on("presence", { event: "sync" }, () => {
+      if (channelRef.current !== channel) return;
+      const state = channel.presenceState() as Record<string, any[]>;
+      const list: Member[] = Object.entries(state)
+        .map(([id, metas]) => ({
+          id,
+          userId: String(metas[0]?.userId || ""),
+          name: String(metas[0]?.name || "Guest"),
+          avatar: String(metas[0]?.avatar || ""),
+          joinedAt: Number(metas[0]?.joinedAt || 0),
+          isMe: id === idRef.current
         }))
-      );
+        .sort((a, b) => a.joinedAt - b.joinedAt);
+      setMembers(list);
+
+      const others = list.filter(m => !m.isMe);
+      if (peerIdRef.current && !others.some(m => m.id === peerIdRef.current)) {
+        peerIdRef.current = "";
+        resetPeer();
+        setStatus("Peserta lain keluar. Menunggu peserta…");
+      }
+      const peer = others[0];
+      if (peer && !peerIdRef.current) {
+        peerIdRef.current = peer.id;
+        // Exactly one side must be "polite", decided the same way on both devices.
+        politeRef.current = idRef.current > peer.id;
+        setStatus(`${peer.name} sudah masuk. Menghubungkan video…`);
+        createPeer();
+      }
+    });
+    channel.subscribe(async state => {
+      if (state === "SUBSCRIBED" && channelRef.current === channel) {
+        await channel.track({ ...identityRef.current, joinedAt: Date.now() });
+      }
+    });
+  }
+
+  async function exit(message: string) {
+    sessionRef.current++;
+    clearTimeout(pollRef.current);
+    roomRef.current = "";
+    await dropChannel();
+    displayStreamRef.current?.getTracks().forEach(t => t.stop());
+    displayStreamRef.current = null;
+    camStreamRef.current?.getTracks().forEach(t => t.stop());
+    camStreamRef.current = null;
+    outgoingVideoTrackRef.current = null;
+    setLocalStream(null);
+    setDisplayStream(null);
+    setJoined(false);
+    setWaiting(false);
+    setSharing(false);
+    setMessages([]);
+    setPending([]);
+    setIsAdmin(false);
+    setPrivateMode(false);
+    setStatus(message);
+  }
+
+  /** Asks the server for the room state, then schedules the next check. */
+  async function sync(session: number) {
+    clearTimeout(pollRef.current);
+    if (session !== sessionRef.current) return;
+    try {
+      const res = await fetch(`/api/room?code=${roomRef.current}`, { cache: "no-store" });
+      const data = await res.json();
+      if (session !== sessionRef.current) return;
+      if (res.status === 401 || res.status === 404) return void exit(data.error);
+      if (res.ok) {
+        if (data.status === "declined") return void exit("Permintaan masuk kamu ditolak admin.");
+        if (data.status === "kicked") return void exit("Anda di-kick dari ruang oleh admin.");
+        if (data.status === "kicked_silent") return void exit("Buat ruang privat atau gabung dengan kode.");
+        if (data.status === "left") return void exit("Kamu sudah tidak ada di ruang ini.");
+        if (data.status === "accepted") {
+          identityRef.current.userId = data.me;
+          setWaiting(false);
+          setJoined(true);
+          setIsAdmin(data.isAdmin);
+          setOwnerId(data.owner);
+          setRequireApproval(data.requireApproval);
+          setPrivateMode(data.privateMode);
+          setPending(data.pending);
+          setMessages(data.messages.map((row: any) => ({
+            id: row.id,
+            name: row.name,
+            text: row.body,
+            time: new Date(row.created_at).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
+            mine: row.sender_id === data.me,
+            avatar: data.avatars[row.sender_id] || ""
+          })));
+          if (data.channelKey !== channelKeyRef.current) {
+            setStatus(`Terhubung ke ruang ${roomRef.current}. Menunggu peserta lain…`);
+            await connect(data.channelKey);
+          }
+        }
+      }
+    } catch {
+      // Temporary network problem: try again on the next tick.
+    }
+    if (session === sessionRef.current) {
+      clearTimeout(pollRef.current);
+      pollRef.current = setTimeout(() => void sync(session), 2000);
     }
   }
 
-  const enterRoom = useCallback(async (code: string, isCreator: boolean) => {
+  const enterRoom = useCallback(async (code: string, isCreator: boolean, me: { name: string; avatar: string }) => {
     if (!supabase) {
       setStatus("Atur NEXT_PUBLIC_SUPABASE_URL dan NEXT_PUBLIC_SUPABASE_ANON_KEY terlebih dahulu.");
       return;
@@ -222,80 +373,40 @@ export function useRoomCall() {
     const normalized = code.trim().toUpperCase();
     if (!normalized) return;
     setBusy(true);
-    politeRef.current = !isCreator;
     try {
       await startMedia();
+      roomRef.current = normalized;
+      identityRef.current = { ...me, userId: "" };
       setRoom(normalized);
-      await loadHistory(normalized);
-
-      const channel = supabase.channel(`private-room-${normalized}`, {
-        config: { broadcast: { self: false }, presence: { key: idRef.current } }
-      });
-      channelRef.current = channel;
-
-      channel.on("broadcast", { event: "signal" }, ({ payload }: any) => void handleSignal(payload));
-
-      if (supabase) {
-        channel.on(
-          "postgres_changes",
-          { event: "INSERT", schema: "public", table: "room_messages", filter: `room_code=eq.${normalized}` },
-          (payload: any) => {
-            const row = payload.new;
-            setMessages(prev => {
-              if (prev.some(m => m.id === row.id)) return prev;
-              return [
-                ...prev,
-                {
-                  id: row.id,
-                  name: row.name,
-                  text: row.body,
-                  time: nowLabel(),
-                  mine: row.sender_id === idRef.current
-                }
-              ];
-            });
-          }
-        );
+      const result = await api({ action: isCreator ? "create" : "join", avatar: me.avatar });
+      const session = ++sessionRef.current;
+      if (result.status === "pending") {
+        setWaiting(true);
+        setStatus("Menunggu persetujuan admin ruang…");
       }
-
-      await channel.subscribe(async state => {
-        if (state === "SUBSCRIBED") {
-          setJoined(true);
-          setStatus(`Terhubung ke ruang ${normalized}. Menunggu peserta lain…`);
-          const pc = createPeer();
-          const stream = camStreamRef.current;
-          stream?.getTracks().forEach(track => pc.addTrack(track, stream));
-        }
-      });
+      await sync(session);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Tidak dapat memulai kamera/mikrofon.");
+      await exit(error instanceof Error ? error.message : "Tidak dapat memulai kamera/mikrofon.");
     } finally {
       setBusy(false);
     }
   }, []);
 
   const leaveRoom = useCallback(async () => {
-    if (channelRef.current) {
-      await channelRef.current.unsubscribe();
-      channelRef.current = null;
+    await api({ action: "leave" }).catch(() => {});
+    await exit("Kamu telah keluar dari ruang.");
+  }, []);
+
+  /** Admin actions and chat: send, then refresh right away. */
+  const roomAction = useCallback(async (body: Record<string, unknown>) => {
+    try {
+      await api(body);
+      await sync(sessionRef.current);
+      return true;
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Permintaan gagal.");
+      return false;
     }
-    pcRef.current?.close();
-    pcRef.current = null;
-    displayStreamRef.current?.getTracks().forEach(t => t.stop());
-    displayStreamRef.current = null;
-    camStreamRef.current?.getTracks().forEach(t => t.stop());
-    camStreamRef.current = null;
-    outgoingVideoTrackRef.current = null;
-    pendingCandidatesRef.current = [];
-    remoteDescSetRef.current = false;
-    setLocalStream(null);
-    setRemoteStream(null);
-    setDisplayStream(null);
-    setJoined(false);
-    setPeerConnected(false);
-    setSharing(false);
-    setMessages([]);
-    setStatus("Kamu telah keluar dari ruang.");
   }, []);
 
   const toggleMute = useCallback(() => {
@@ -329,7 +440,7 @@ export function useRoomCall() {
   }, [joined, sharing]);
 
   async function stopScreenShare() {
-    const camTrack = camStreamRef.current?.getVideoTracks()[0];
+    const camTrack = outgoingVideoTrackRef.current ?? camStreamRef.current?.getVideoTracks()[0];
     const sender = pcRef.current?.getSenders().find(s => s.track?.kind === "video");
     if (camTrack && sender) {
       try { await sender.replaceTrack(camTrack); } catch {}
@@ -349,6 +460,7 @@ export function useRoomCall() {
 
   /** Swap the track actually sent to the peer (used by virtual background). */
   const replaceOutgoingVideoTrack = useCallback(async (track: MediaStreamTrack | null) => {
+    outgoingVideoTrackRef.current = track;
     const sender = pcRef.current?.getSenders().find(s => s.track?.kind === "video");
     if (sender && !sharing) {
       try { await sender.replaceTrack(track); } catch {}
@@ -357,20 +469,13 @@ export function useRoomCall() {
 
   const sendChat = useCallback(async (text: string, name: string) => {
     const clean = text.trim();
-    if (!clean || !room) return;
-    if (supabase) {
-      await supabase.from("room_messages").insert({
-        room_code: room,
-        sender_id: idRef.current,
-        name: name || "Guest",
-        body: clean.slice(0, 2000)
-      });
-    } else {
-      setMessages(prev => [...prev, { id: Math.random().toString(36), name, text: clean, time: nowLabel(), mine: true }]);
-    }
-  }, [room]);
+    if (!clean || !roomRef.current) return;
+    await roomAction({ action: "message", text: clean, name: name || "Guest" });
+  }, [roomAction]);
 
   useEffect(() => () => {
+    sessionRef.current++;
+    clearTimeout(pollRef.current);
     pcRef.current?.close();
     camStreamRef.current?.getTracks().forEach(t => t.stop());
     displayStreamRef.current?.getTracks().forEach(t => t.stop());
@@ -381,6 +486,7 @@ export function useRoomCall() {
     joined, room, localStream, remoteStream, peerConnected,
     muted, cameraOff, sharing, displayStream, dataSaver, status, busy, messages,
     myId: idRef.current,
+    members, waiting, isAdmin, ownerId, requireApproval, privateMode, pending, roomAction,
     enterRoom, leaveRoom, toggleMute, toggleCamera, toggleScreen,
     toggleDataSaver, sendChat, replaceOutgoingVideoTrack,
     camStreamRef

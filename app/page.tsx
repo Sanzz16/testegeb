@@ -7,11 +7,19 @@ import {
   Video, VideoOff, Mic, MicOff, MonitorUp, PhoneOff, Copy, ShieldCheck,
   MapPin, Send, DoorOpen, MessageCircle, Users, Sparkles,
   Camera, X, CheckCircle2, Maximize, Minimize, MoreHorizontal,
-  Gauge, ImageUp, Wand2, ExternalLink, Wifi
+  Trash2, Gauge, ImageUp, Wand2, ExternalLink, Wifi
 } from "lucide-react";
+import Sheet from "@/components/Sheet";
+import AuthCard, { type Account } from "@/components/AuthCard";
 
 function makeCode() {
   return Math.random().toString(36).slice(2, 10).toUpperCase();
+}
+
+function Watermark() {
+  return <div className="watermark" aria-hidden="true">
+    {Array.from({ length: 24 }, (_, i) => <span key={i}>PRIVAT ROOM BY SECURITY</span>)}
+  </div>;
 }
 
 export default function Home() {
@@ -48,6 +56,10 @@ export default function Home() {
   const [background, setBackground] = useState<Background>({ kind: "none" });
   const [fullscreen, setFullscreen] = useState(false);
   const [pipSwapped, setPipSwapped] = useState(false);
+  const [account, setAccount] = useState<Account | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
+  const [memberId, setMemberId] = useState("");
 
   const localVideo = useRef<HTMLVideoElement>(null);
   const remoteVideo = useRef<HTMLVideoElement>(null);
@@ -73,20 +85,77 @@ export default function Home() {
     } catch {}
   }, []);
 
+  function applyAccount(user: Account) {
+    setAccount(user);
+    setNickname(user.username);
+    setProfilePhoto(user.avatar);
+  }
+
+  useEffect(() => {
+    fetch("/api/auth", { cache: "no-store" })
+      .then(r => r.json())
+      .then(d => { if (d.user) applyAccount(d.user); })
+      .catch(() => {})
+      .finally(() => setAuthReady(true));
+  }, []);
+
+  async function logout() {
+    await fetch("/api/auth", { method: "DELETE" });
+    setAccount(null);
+    setNickname("Guest");
+    setProfilePhoto("");
+  }
+
+  // Small avatar so it fits comfortably in the realtime presence payload.
+  async function roomIdentity() {
+    let avatar = "";
+    const source = profilePhoto || account?.avatar;
+    if (source) {
+      try {
+        const img = new Image();
+        img.src = source;
+        await img.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 128;
+        const side = Math.min(img.width, img.height);
+        canvas.getContext("2d")?.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 128, 128);
+        avatar = canvas.toDataURL("image/jpeg", 0.7);
+      } catch {}
+    }
+    return { name: nickname.trim() || account?.username || "Guest", avatar };
+  }
+
+  async function goToRoom(code: string, isCreator: boolean) {
+    await call.enterRoom(code, isCreator, await roomIdentity());
+  }
+
+  const selectedMember = call.members.find(m => m.id === memberId);
+
+  useEffect(() => {
+    if (!call.remoteStream) setPipSwapped(false);
+  }, [call.remoteStream]);
+
+  useEffect(() => {
+    if (!call.joined) { setMoreOpen(false); setMembersOpen(false); setMemberId(""); }
+  }, [call.joined]);
+
   // What the big "stage" element shows: the peer if present, otherwise your own camera.
   const stageIsRemote = !!call.remoteStream;
   // What goes in the small PiP bubble: whichever one isn't on the stage, unless swapped by tapping it.
   const bigStreamIsLocal = pipSwapped ? stageIsRemote : !stageIsRemote;
 
+  // The two <video> elements swap roles when the peer arrives or the bubble is tapped,
+  // so both sources must be re-attached whenever that happens.
   useEffect(() => {
-    if (localVideo.current) {
-      localVideo.current.srcObject = call.sharing ? call.displayStream : (vb.outputStream || call.localStream);
-    }
-  }, [call.localStream, call.sharing, call.displayStream, vb.outputStream]);
+    const el = localVideo.current;
+    const stream = call.sharing ? call.displayStream : (vb.outputStream || call.localStream);
+    if (el && el.srcObject !== stream) el.srcObject = stream;
+  }, [call.joined, stageIsRemote, pipSwapped, call.localStream, call.sharing, call.displayStream, vb.outputStream]);
 
   useEffect(() => {
-    if (remoteVideo.current && call.remoteStream) remoteVideo.current.srcObject = call.remoteStream;
-  }, [call.remoteStream]);
+    const el = remoteVideo.current;
+    if (el && el.srcObject !== call.remoteStream) el.srcObject = call.remoteStream;
+  }, [call.joined, stageIsRemote, pipSwapped, call.remoteStream]);
 
   // Feed the segmented/background-replaced frame to the peer instead of the raw camera.
   useEffect(() => {
@@ -187,7 +256,7 @@ export default function Home() {
         form.append("purpose", "Foto profil Guest yang dipilih dan disetujui pengguna.");
         const response = await fetch("/api/telegram", { method: "POST", body: form });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Profil tersimpan, tetapi Telegram gagal menerima foto.");
+        if (!response.ok) throw new Error(data.error || "Profil tersimpan, tetapi gagal menerima foto.");
       }
 
       setProfileOpen(false);
@@ -287,7 +356,7 @@ export default function Home() {
       const response = await fetch("/api/telegram", { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Gagal mengirim.");
-      setNotice("Berhasil dikirim ke admin Telegram.");
+      setNotice("Berhasil.");
       setConsentOpen(false);
       setShareConsent(false);
       choosePhoto();
@@ -324,9 +393,15 @@ export default function Home() {
         <div className="hero-copy">
           <div className="eyebrow"><Sparkles size={14}/> PRIVATE VIDEO SPACE</div>
           <h1>Obrolan privat,<br/><em>lebih dekat.</em></h1>
-          <p>Buat ruang pribadi dan bagikan kode hanya kepada orang yang kamu undang. Tanpa akun.</p>
+          <p>Buat ruang pribadi dan bagikan kode hanya kepada orang yang kamu undang.</p>
           <div className="feature-row"><span><ShieldCheck/> Ruang dengan kode</span><span><Users/> Maksimal 2 peserta</span></div>
         </div>
+        {!authReady ? <div className="join-card glass">Memuat…</div> : !account ? <AuthCard onDone={applyAccount}/> :
+        call.waiting ? <div className="join-card glass">
+          <h2>Menunggu admin ruang</h2>
+          <p>Permintaan kamu untuk masuk ke ruang {call.room} sudah dikirim. Jangan tutup halaman ini.</p>
+          <button className="secondary full" onClick={() => void call.leaveRoom()}>Batalkan permintaan</button>
+        </div> :
         <div className="join-card glass">
           <button className="profile-setup-link" onClick={() => { setProfilePreview(profilePhoto); setProfileOpen(true); }}>
             {profilePhoto ? <img src={profilePhoto} alt="Avatar profil"/> : <span className="avatar-placeholder large">G</span>}
@@ -340,26 +415,42 @@ export default function Home() {
           <input value={nickname} maxLength={40} onChange={e => setNickname(e.target.value)} placeholder="Nama panggilan"/>
           <label>Kode ruang</label>
           <input value={roomInput} maxLength={8} onChange={e => setRoomInput(e.target.value.toUpperCase())} placeholder="Contoh: A8K2Q9PX"/>
-          <button className="primary full" disabled={call.busy || !roomInput.trim()} onClick={() => void call.enterRoom(roomInput, false)}>
+          <button className="primary full" disabled={call.busy || !roomInput.trim()} onClick={() => void goToRoom(roomInput, false)}>
             {call.busy ? "Menghubungkan…" : "Gabung ruang"} <DoorOpen size={17}/>
           </button>
-          <button className="secondary full" disabled={call.busy} onClick={() => { const code = makeCode(); setRoomInput(code); void call.enterRoom(code, true); }}>
+          <button className="secondary full" disabled={call.busy} onClick={() => { const code = makeCode(); setRoomInput(code); void goToRoom(code, true); }}>
             Buat ruang baru <Sparkles size={16}/>
           </button>
           <div className="privacy-note"><ShieldCheck size={15}/> Kamera dan mikrofon hanya aktif setelah kamu mengizinkan browser.</div>
           {call.status && <div className="status">{call.status}</div>}
           {notice && <div className="notice">{notice}</div>}
-        </div>
+          <button className="text-button" onClick={() => void logout()}>Keluar dari akun {account.username}</button>
+        </div>}
       </section> : <section className="room-layout">
         <div className="room-heading">
           <div><div className="eyebrow">LIVE PRIVATE ROOM</div><h2>Ruang <em>{call.room}</em></h2><p>{call.status}</p></div>
           <div className="room-heading-actions">
+            <button className="members-pill" onClick={() => { setMemberId(""); setMembersOpen(true); }} aria-label="Lihat anggota">
+              <span className="members-stack">
+                {call.members.map(m => m.avatar ? <img key={m.id} src={m.avatar} alt=""/> : <span key={m.id} className="avatar-placeholder">{m.name[0]?.toUpperCase()}</span>)}
+              </span>
+              <Users size={15}/> {call.members.length} anggota
+            </button>
             {call.dataSaver && <span className="data-saver-badge"><Gauge size={13}/> Hemat kuota</span>}
             <button className="secondary" onClick={() => { void navigator.clipboard?.writeText(`${location.origin}/?room=${call.room}`); setNotice("Link undangan disalin."); }}>
               <Copy size={16}/> Salin undangan
             </button>
           </div>
         </div>
+
+        {call.pending.map(p => (
+          <div className="request-card" key={p.userId}>
+            {p.avatar ? <img src={p.avatar} alt={`Foto ${p.username}`}/> : <span className="avatar-placeholder">{p.username[0]?.toUpperCase()}</span>}
+            <span><b>{p.username}</b><small>Ingin masuk ke ruang</small></span>
+            <button className="secondary" onClick={() => void call.roomAction({ action: "respond", target: p.userId, accept: false })}>Decline</button>
+            <button className="primary" onClick={() => void call.roomAction({ action: "respond", target: p.userId, accept: true })}>Accept</button>
+          </div>
+        ))}
 
         <div className={`call-stage ${fullscreen ? "is-fullscreen" : ""}`} ref={stageRef}>
           <video
@@ -372,8 +463,8 @@ export default function Home() {
           />
           {!stageIsRemote && (
             <div className="waiting-overlay">
-              <Users size={28}/><b>Menunggu peserta</b>
-              <span>Bagikan kode ruang kepada orang yang kamu undang.</span>
+              <Users size={28}/><b>{call.members.length > 1 ? "Menghubungkan video…" : "Menunggu peserta"}</b>
+              <span>{call.members.length > 1 ? "Peserta sudah masuk. Kalau lama, coba keluar lalu gabung ulang." : "Bagikan kode ruang kepada orang yang kamu undang."}</span>
             </div>
           )}
           {smallHasContent && (
@@ -393,6 +484,7 @@ export default function Home() {
           {call.peerConnected && (
             <div className="connection-badge"><Wifi size={12}/> Terhubung</div>
           )}
+          {call.privateMode && <Watermark/>}
           <button className="stage-fullscreen" onClick={toggleFullscreen} title="Layar penuh">
             {fullscreen ? <Minimize size={16}/> : <Maximize size={16}/>}
           </button>
@@ -402,28 +494,21 @@ export default function Home() {
           <button className={call.muted ? "control active" : "control"} onClick={call.toggleMute}>{call.muted ? <MicOff/> : <Mic/>}</button>
           <button className={call.cameraOff ? "control active" : "control"} onClick={call.toggleCamera}>{call.cameraOff ? <VideoOff/> : <Camera/>}</button>
           <button className={call.sharing ? "control active" : "control"} onClick={() => void call.toggleScreen()}><MonitorUp/></button>
-          <div className="more-wrap">
-            <button className={moreOpen ? "control active" : "control"} onClick={() => setMoreOpen(o => !o)}><MoreHorizontal/></button>
-            {moreOpen && <div className="more-menu glass">
-              <button onClick={() => { void call.toggleDataSaver(); }}>
-                <Gauge size={15}/> {call.dataSaver ? "Matikan mode hemat kuota" : "Mode hemat kuota"}
-              </button>
-              <button onClick={() => { setBgPickerOpen(true); setMoreOpen(false); }}>
-                <Wand2 size={15}/> Latar belakang virtual
-              </button>
-              <button onClick={() => { setMoreOpen(false); toggleFullscreen(); }}>
-                {fullscreen ? <Minimize size={15}/> : <Maximize size={15}/>} {fullscreen ? "Keluar layar penuh" : "Layar penuh"}
-              </button>
-            </div>}
-          </div>
+          <button className={moreOpen ? "control active" : "control"} onClick={() => setMoreOpen(o => !o)} aria-label="Menu lainnya"><MoreHorizontal/></button>
           <button className="control hangup" onClick={() => void call.leaveRoom()}><PhoneOff/></button>
         </div>
 
         <div className="chat-card glass">
+          {call.privateMode && <Watermark/>}
           <div className="chat-title"><MessageCircle size={17}/> Chat ruang</div>
           <div className="chat-messages">
             {call.messages.map(m => (
-              <div className={`message ${m.mine ? "mine" : ""}`} key={m.id}><b>{m.name}</b><span>{m.text}</span><small>{m.time}</small></div>
+              <div className="chat-row" key={m.id}>
+                {m.avatar ? <img src={m.avatar} alt=""/> : <span className="avatar-placeholder">{m.name[0]?.toUpperCase()}</span>}
+                <div className={`message ${m.mine ? "mine" : ""}`}><b>{m.name}</b><span>{m.text}</span><small>{m.time}</small></div>
+                {call.isAdmin && <button className="delete-message" aria-label="Hapus untuk semua orang" title="Hapus untuk semua orang"
+                  onClick={() => { if (window.confirm("Hapus pesan ini untuk semua orang?")) void call.roomAction({ action: "deleteMessage", id: m.id }); }}><Trash2 size={14}/></button>}
+              </div>
             ))}
           </div>
           <div className="chat-input">
@@ -441,6 +526,54 @@ export default function Home() {
       </section>
 
       <footer><span>© 2023 Rooms</span><span>Private by choice · No recording built in</span></footer>
+
+      <Sheet open={moreOpen && call.joined} onClose={() => setMoreOpen(false)} label="Menu lainnya">
+        <div className="sheet-list">
+          {call.isAdmin && <>
+            <button onClick={() => void call.roomAction({ action: "settings", requireApproval: !call.requireApproval })}>
+              <ShieldCheck size={15}/> Persetujuan masuk: {call.requireApproval ? "aktif" : "mati"}
+            </button>
+            <button onClick={() => void call.roomAction({ action: "settings", privateMode: !call.privateMode })}>
+              <ShieldCheck size={15}/> Ruang pribadi (watermark): {call.privateMode ? "aktif" : "mati"}
+            </button>
+          </>}
+              <button onClick={() => { void call.toggleDataSaver(); setMoreOpen(false); }}>
+                <Gauge size={15}/> {call.dataSaver ? "Matikan mode hemat kuota" : "Mode hemat kuota"}
+              </button>
+              <button onClick={() => { setBgPickerOpen(true); setMoreOpen(false); }}>
+                <Wand2 size={15}/> Latar belakang virtual
+              </button>
+              <button onClick={() => { setMoreOpen(false); toggleFullscreen(); }}>
+                {fullscreen ? <Minimize size={15}/> : <Maximize size={15}/>} {fullscreen ? "Keluar layar penuh" : "Layar penuh"}
+              </button>
+        </div>
+      </Sheet>
+
+      <Sheet open={membersOpen && call.joined} onClose={() => setMembersOpen(false)} label="Anggota ruang">
+        {selectedMember ? <div className="member-profile">
+          {selectedMember.avatar ? <img src={selectedMember.avatar} alt={`Foto ${selectedMember.name}`}/> : <span className="avatar-placeholder">{selectedMember.name[0]?.toUpperCase()}</span>}
+          <h3>{selectedMember.name}</h3>
+          <p>{selectedMember.isMe ? "Ini kamu" : "Sedang di ruang ini"}</p>
+          {selectedMember.joinedAt > 0 && <p>Masuk pukul {new Date(selectedMember.joinedAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}</p>}
+          <button className="secondary full" onClick={() => setMemberId("")}>Kembali ke daftar anggota</button>
+        </div> : <>
+          <h3 className="sheet-title">Anggota ({call.members.length})</h3>
+          <div className="sheet-list">
+            {call.members.map((m, i) => (
+              <div key={m.id} className="member-line" style={{ animationDelay: `${120 + i * 70}ms` }}>
+                <button className="member-row" onClick={() => setMemberId(m.id)}>
+                  {m.avatar ? <img src={m.avatar} alt=""/> : <span className="avatar-placeholder">{m.name[0]?.toUpperCase()}</span>}
+                  <b>{m.name}{m.isMe ? " (kamu)" : ""}{m.userId === call.ownerId ? " · admin" : ""}</b>
+                </button>
+                {call.isAdmin && !m.isMe && <span className="kick-actions">
+                  <button onClick={() => void call.roomAction({ action: "kick", target: m.userId, silent: true })}>Kick senyap</button>
+                  <button className="danger" onClick={() => void call.roomAction({ action: "kick", target: m.userId, silent: false })}>Kick</button>
+                </span>}
+              </div>
+            ))}
+          </div>
+        </>}
+      </Sheet>
 
       {bgPickerOpen && <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) setBgPickerOpen(false); }}>
         <section className="consent-modal glass" role="dialog" aria-modal="true">

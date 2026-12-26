@@ -256,3 +256,50 @@ footer{display:flex;justify-content:space-between;color:#777b84;font-size:10px;p
 .profile-setup-link small{font-size:10px;color:var(--muted)}
 .profile-arrow{color:var(--accent)}
 .tiny-avatar{width:20px;height:20px;border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:6px}
+
+/* --- Bottom sheet, members, auth --- */
+.sheet-backdrop{position:fixed;inset:0;z-index:30;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.55);animation:fade-in .25s var(--ease-out);transition:opacity .25s var(--ease-out)}
+.sheet-backdrop.closing{opacity:0;pointer-events:none}
+.sheet{width:min(100%,520px);max-height:85dvh;overflow:auto;touch-action:none;background:#1b1d22;border-radius:26px 26px 0 0;border-top:1px solid var(--line);padding:8px 14px calc(18px + env(safe-area-inset-bottom,0px));animation:sheet-up .42s var(--ease-spring);transition:transform .28s var(--ease-spring)}
+.sheet-backdrop.closing .sheet{transform:translateY(100%)}
+@keyframes sheet-up{from{transform:translateY(100%)}to{transform:translateY(0)}}
+.sheet-grabber{width:40px;height:5px;border-radius:5px;background:rgba(255,255,255,.28);margin:4px auto 14px}
+.sheet-title{font:700 17px Manrope;margin:0 8px 10px}
+.sheet-list{display:flex;flex-direction:column;gap:4px}
+.sheet-list button{display:flex;align-items:center;gap:14px;width:100%;background:none;border:0;color:#f0f0f3;padding:14px 10px;border-radius:14px;text-align:left;font-size:14px}
+.sheet-list button:active{background:rgba(255,255,255,.08)}
+.sheet-list svg{color:var(--accent);flex-shrink:0}
+.member-row{animation:row-in .4s var(--ease-spring) backwards}
+@keyframes row-in{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
+.member-row img,.member-row .avatar-placeholder{width:46px;height:46px;border-radius:50%;object-fit:cover}
+.member-profile{text-align:center;padding:4px 8px;animation:row-in .35s var(--ease-spring)}
+.member-profile img,.member-profile>.avatar-placeholder{width:128px;height:128px;border-radius:50%;object-fit:cover;margin:0 auto;font-size:44px}
+.member-profile h3{font:700 20px Manrope;margin:14px 0 4px}
+.member-profile p{color:var(--muted);font-size:12px;margin:3px 0}
+.members-pill{display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.07);border:1px solid var(--line);color:#fff;border-radius:30px;padding:7px 13px 7px 8px}
+.members-stack{display:flex}
+.members-stack>*{width:27px;height:27px;border-radius:50%;object-fit:cover;border:2px solid #1b1d22;margin-right:-7px}
+.members-stack>*:last-child{margin-right:0}
+.auth-photo{display:block;width:96px;height:96px;border-radius:50%;object-fit:cover;margin:0 auto 10px}
+.join-card label.bg-option{margin:0;justify-content:center;font-size:12px}
+.join-card label.consent-check{margin:15px 0;font-size:11px;align-items:flex-start}
+.join-card .consent-check input{width:16px;height:16px;padding:0;flex-shrink:0}
+
+/* --- Admin: join requests, kick, chat avatars, watermark --- */
+.request-card{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#1b1d22;border:1px solid rgba(200,243,106,.35);border-radius:18px;padding:12px;margin-bottom:12px;animation:row-in .4s var(--ease-spring)}
+.request-card img,.request-card>.avatar-placeholder{width:44px;height:44px;border-radius:50%;object-fit:cover}
+.request-card>span:nth-child(2){flex:1;display:flex;flex-direction:column;gap:3px;font-size:13px}
+.request-card small{color:var(--muted);font-size:11px}
+.request-card button{padding:10px 14px}
+.member-line{display:flex;align-items:center;gap:6px;animation:row-in .4s var(--ease-spring) backwards}
+.member-line .member-row{flex:1;min-width:0;animation:none}
+.kick-actions{display:flex;gap:6px}
+.sheet-list .kick-actions button{width:auto;font-size:11px;padding:8px 10px;border:1px solid var(--line)}
+.sheet-list .kick-actions button.danger{color:var(--danger);border-color:rgba(255,91,102,.4)}
+.chat-row{display:flex;align-items:flex-start;gap:8px}
+.chat-row>img,.chat-row>.avatar-placeholder{width:28px;height:28px;border-radius:50%;object-fit:cover;flex-shrink:0}
+.chat-row .message{flex:1;min-width:0;overflow-wrap:anywhere}
+.delete-message{background:none;border:0;color:#ff9da4;padding:7px 4px}
+.watermark{position:absolute;inset:0;z-index:5;pointer-events:none;overflow:hidden;display:flex;flex-wrap:wrap;align-content:space-around;justify-content:space-around;gap:40px 20px}
+.watermark span{transform:rotate(-24deg);font:800 13px Manrope;letter-spacing:1px;color:rgba(255,255,255,.3);text-shadow:0 1px 2px rgba(0,0,0,.6);white-space:nowrap}
+.chat-card{position:relative}
