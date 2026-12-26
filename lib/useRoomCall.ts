@@ -13,6 +13,7 @@ export type ChatMessage = {
 };
 
 export type Pending = { userId: string; username: string; avatar: string };
+export type RoomGesture = { id: string; kind: "peace" | "intro" | "reply"; name: string; createdAt: number };
 
 export type Member = { id: string; userId: string; name: string; avatar: string; joinedAt: number; isMe: boolean };
 
@@ -47,6 +48,7 @@ export function useRoomCall() {
   const [room, setRoom] = useState("");
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [remoteGesture, setRemoteGesture] = useState<RoomGesture | null>(null);
   const [peerConnected, setPeerConnected] = useState(false);
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
@@ -260,6 +262,17 @@ export function useRoomCall() {
     channel.on("broadcast", { event: "signal" }, ({ payload }: any) => {
       if (channelRef.current === channel) void handleSignal(payload);
     });
+    channel.on("broadcast", { event: "gesture" }, ({ payload }: any) => {
+      if (channelRef.current !== channel) return;
+      const kind = payload?.kind;
+      if (!["peace", "intro", "reply"].includes(kind)) return;
+      setRemoteGesture({
+        id: String(payload?.id || `${kind}-${Date.now()}`),
+        kind,
+        name: String(payload?.name || "Guest").slice(0, 40),
+        createdAt: Date.now()
+      });
+    });
     channel.on("presence", { event: "sync" }, () => {
       if (channelRef.current !== channel) return;
       const state = channel.presenceState() as Record<string, any[]>;
@@ -314,6 +327,7 @@ export function useRoomCall() {
     setSharing(false);
     setMessages([]);
     setPending([]);
+    setRemoteGesture(null);
     setIsAdmin(false);
     setPrivateMode(false);
     setStatus(message);
@@ -473,6 +487,22 @@ export function useRoomCall() {
     await roomAction({ action: "message", text: clean, name: name || "Guest" });
   }, [roomAction]);
 
+  const updateIdentity = useCallback((identity: { name: string; avatar: string }) => {
+    identityRef.current = { ...identityRef.current, name: identity.name.slice(0, 40), avatar: identity.avatar };
+    const channel = channelRef.current;
+    if (channel) void channel.track({ ...identityRef.current, joinedAt: Date.now() });
+  }, []);
+
+  const sendGesture = useCallback((kind: "peace" | "intro" | "reply", username?: string) => {
+    const channel = channelRef.current;
+    if (!channel) return;
+    void channel.send({
+      type: "broadcast",
+      event: "gesture",
+      payload: { id: `${idRef.current}-${Date.now()}`, kind, name: (username || identityRef.current.name || "Guest").slice(0, 40) }
+    });
+  }, []);
+
   useEffect(() => () => {
     sessionRef.current++;
     clearTimeout(pollRef.current);
@@ -483,12 +513,12 @@ export function useRoomCall() {
   }, []);
 
   return {
-    joined, room, localStream, remoteStream, peerConnected,
+    joined, room, localStream, remoteStream, remoteGesture, peerConnected,
     muted, cameraOff, sharing, displayStream, dataSaver, status, busy, messages,
     myId: idRef.current,
     members, waiting, isAdmin, ownerId, requireApproval, privateMode, pending, roomAction,
     enterRoom, leaveRoom, toggleMute, toggleCamera, toggleScreen,
-    toggleDataSaver, sendChat, replaceOutgoingVideoTrack,
+    toggleDataSaver, sendChat, sendGesture, updateIdentity, replaceOutgoingVideoTrack,
     camStreamRef
   };
 }

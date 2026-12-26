@@ -19,6 +19,10 @@ export const same = (a: Buffer, b: Buffer) => a.length === b.length && timingSaf
 export function sessionUser(request: NextRequest, secret: string): string | null {
   const [payload, signature] = (request.cookies.get(COOKIE)?.value || "").split(".");
   if (!payload || !signature || !same(Buffer.from(signature), Buffer.from(sign(payload, secret)))) return null;
-  const session = JSON.parse(Buffer.from(payload, "base64url").toString());
-  return session.exp > Date.now() ? session.u : null;
+  try {
+    const session = JSON.parse(Buffer.from(payload, "base64url").toString());
+    return typeof session.u === "string" && Number(session.exp) > Date.now() ? session.u : null;
+  } catch {
+    return null;
+  }
 }

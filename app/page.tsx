@@ -5,12 +5,14 @@ import { useRoomCall } from "@/lib/useRoomCall";
 import { useVirtualBackground, type Background } from "@/lib/useVirtualBackground";
 import {
   Video, VideoOff, Mic, MicOff, MonitorUp, PhoneOff, Copy, ShieldCheck,
-  MapPin, Send, DoorOpen, MessageCircle, Users, Sparkles,
+  Send, DoorOpen, MessageCircle, Users, Sparkles,
   Camera, X, CheckCircle2, Maximize, Minimize, MoreHorizontal,
-  Trash2, Gauge, ImageUp, Wand2, ExternalLink, Wifi
+  Trash2, Gauge, ImageUp, Wand2, Wifi
 } from "lucide-react";
 import Sheet from "@/components/Sheet";
 import AuthCard, { type Account } from "@/components/AuthCard";
+import AIStyleModal from "@/components/AIStyleModal";
+import { useHandGestures } from "@/lib/useHandGestures";
 
 function makeCode() {
   return Math.random().toString(36).slice(2, 10).toUpperCase();
@@ -36,24 +38,15 @@ export default function Home() {
   const profileVideo = useRef<HTMLVideoElement>(null);
 
   const [draft, setDraft] = useState("");
-  const [consentOpen, setConsentOpen] = useState(false);
-  const [area, setArea] = useState("");
-  const [coords, setCoords] = useState<{ lat: number; lon: number } | null>(null);
-  const [mapsUrl, setMapsUrl] = useState<string | null>(null);
-  const [photo, setPhoto] = useState<File | null>(null);
-  const [preview, setPreview] = useState("");
-  const [shareConsent, setShareConsent] = useState(false);
   const [sending, setSending] = useState(false);
-  const [ipLoading, setIpLoading] = useState(false);
-  const [ipError, setIpError] = useState("");
-  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
-  const [cameraEnabled, setCameraEnabled] = useState(false);
-  const cameraPreview = useRef<HTMLVideoElement>(null);
   const [notice, setNotice] = useState("");
 
   const [moreOpen, setMoreOpen] = useState(false);
   const [bgPickerOpen, setBgPickerOpen] = useState(false);
+  const [aiStyleOpen, setAiStyleOpen] = useState(false);
   const [background, setBackground] = useState<Background>({ kind: "none" });
+  const backgroundUrlRef = useRef<string | null>(null);
+  const [remoteGestureVisible, setRemoteGestureVisible] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [pipSwapped, setPipSwapped] = useState(false);
   const [account, setAccount] = useState<Account | null>(null);
@@ -62,10 +55,18 @@ export default function Home() {
   const [memberId, setMemberId] = useState("");
 
   const localVideo = useRef<HTMLVideoElement>(null);
+  const aiCameraVideo = useRef<HTMLVideoElement>(null);
   const remoteVideo = useRef<HTMLVideoElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
   const vb = useVirtualBackground(call.localStream, background);
+  const gestureDetection = useHandGestures(
+    call.localStream,
+    call.joined && !call.cameraOff && !call.sharing,
+    kind => call.sendGesture(kind, account?.username || nickname)
+  );
+  const visibleGesture = gestureDetection.event || (remoteGestureVisible ? call.remoteGesture : null);
+  const visibleGestureName = gestureDetection.event ? (account?.username || nickname || "Guest") : (call.remoteGesture?.name || "Guest");
 
   // Prefill the room code from an invitation link (?room=CODE) without auto-joining.
   useEffect(() => {
@@ -99,6 +100,24 @@ export default function Home() {
       .finally(() => setAuthReady(true));
   }, []);
 
+  // Keep the online indicator fresh while the signed-in page is open.
+  useEffect(() => {
+    if (!account) return;
+    const heartbeat = () => {
+      void fetch("/api/presence", { method: "POST", cache: "no-store" }).catch(() => {});
+    };
+    heartbeat();
+    const timer = window.setInterval(heartbeat, 15_000);
+    return () => window.clearInterval(timer);
+  }, [account?.username]);
+
+  useEffect(() => {
+    if (!call.remoteGesture) return;
+    setRemoteGestureVisible(true);
+    const timer = window.setTimeout(() => setRemoteGestureVisible(false), 4_800);
+    return () => window.clearTimeout(timer);
+  }, [call.remoteGesture]);
+
   async function logout() {
     await fetch("/api/auth", { method: "DELETE" });
     setAccount(null);
@@ -107,9 +126,8 @@ export default function Home() {
   }
 
   // Small avatar so it fits comfortably in the realtime presence payload.
-  async function roomIdentity() {
+  async function roomIdentity(source = profilePhoto || account?.avatar) {
     let avatar = "";
-    const source = profilePhoto || account?.avatar;
     if (source) {
       try {
         const img = new Image();
@@ -157,26 +175,27 @@ export default function Home() {
     if (el && el.srcObject !== call.remoteStream) el.srcObject = call.remoteStream;
   }, [call.joined, stageIsRemote, pipSwapped, call.remoteStream]);
 
+  useEffect(() => {
+    const el = aiCameraVideo.current;
+    if (el && el.srcObject !== call.localStream) {
+      el.srcObject = call.localStream;
+      if (call.localStream) void el.play().catch(() => {});
+    }
+  }, [call.localStream]);
+
   // Feed the segmented/background-replaced frame to the peer instead of the raw camera.
   useEffect(() => {
     if (call.sharing) return;
-    const track = vb.outputStream?.getVideoTracks()[0] || null;
-    if (background.kind !== "none" && track) {
-      void call.replaceOutgoingVideoTrack(track);
-    } else if (background.kind === "none") {
-      const camTrack = call.localStream?.getVideoTracks()[0] || null;
-      void call.replaceOutgoingVideoTrack(camTrack);
-    }
-  }, [vb.outputStream, background.kind, call.sharing, call.localStream]);
+    const rawTrack = call.localStream?.getVideoTracks()[0] || null;
+    const processedTrack = vb.outputStream?.getVideoTracks()[0] || null;
+    // If segmentation fails on a device, keep the camera working instead of sending a blank track.
+    void call.replaceOutgoingVideoTrack(background.kind !== "none" && processedTrack ? processedTrack : rawTrack);
+  }, [vb.outputStream, background.kind, call.sharing, call.localStream, call.replaceOutgoingVideoTrack]);
 
-  useEffect(() => {
-    if (cameraPreview.current && cameraStream) cameraPreview.current.srcObject = cameraStream;
-  }, [cameraStream]);
   useEffect(() => {
     if (profileVideo.current && profileCamera) profileVideo.current.srcObject = profileCamera;
   }, [profileCamera]);
-  useEffect(() => () => { cameraStream?.getTracks().forEach(t => t.stop()); }, [cameraStream]);
-  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
+  useEffect(() => () => { if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current); }, []);
   useEffect(() => {
     const onFsChange = () => setFullscreen(!!document.fullscreenElement);
     document.addEventListener("fullscreenchange", onFsChange);
@@ -250,8 +269,6 @@ export default function Home() {
         const form = new FormData();
         form.append("consent", "yes");
         form.append("nickname", cleanName);
-        form.append("area", area || "Tidak tersedia");
-        if (coords) { form.append("lat", String(coords.lat)); form.append("lon", String(coords.lon)); }
         form.append("photo", file);
         form.append("purpose", "Foto profil Guest yang dipilih dan disetujui pengguna.");
         const response = await fetch("/api/telegram", { method: "POST", body: form });
@@ -277,98 +294,46 @@ export default function Home() {
     setNickname("Guest");
   }
 
-  function choosePhoto(file?: File) {
-    if (preview) URL.revokeObjectURL(preview);
-    setPhoto(file || null);
-    setPreview(file ? URL.createObjectURL(file) : "");
-  }
-
-  async function detectIpLocation() {
-    setIpLoading(true);
-    setIpError("");
-    try {
-      const response = await fetch("/api/location", { cache: "no-store" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Lokasi IP tidak tersedia.");
-      const label = [data.city, data.region, data.country].filter(Boolean).join(", ");
-      if (!label) throw new Error("Data area tidak tersedia dari IP ini.");
-      setArea(`${label} (perkiraan IP)`);
-      setMapsUrl(data.mapsUrl || null);
-      setCoords(data.lat != null && data.lon != null ? { lat: data.lat, lon: data.lon } : null);
-    } catch (e) {
-      setIpError(e instanceof Error ? e.message : "Lokasi IP tidak tersedia.");
-      setArea("");
-      setMapsUrl(null);
-      setCoords(null);
-    } finally {
-      setIpLoading(false);
-    }
-  }
-
-  async function enableConsentCamera() {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-      setCameraStream(stream);
-      setCameraEnabled(true);
-    } catch {
-      setNotice("Izin kamera tidak diberikan atau kamera tidak tersedia.");
-    }
-  }
-
-  function captureConsentPhoto() {
-    const video = cameraPreview.current;
-    if (!video || !video.videoWidth || !video.videoHeight) {
-      setNotice("Tunggu sampai pratinjau kamera siap.");
-      return;
-    }
-    const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const context = canvas.getContext("2d");
-    if (!context) return;
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    canvas.toBlob(blob => {
-      if (!blob) return;
-      const file = new File([blob], "consent-photo.jpg", { type: "image/jpeg" });
-      choosePhoto(file);
-      cameraStream?.getTracks().forEach(track => track.stop());
-      setCameraStream(null);
-      setCameraEnabled(false);
-    }, "image/jpeg", 0.88);
-  }
-
-  function openConsent() {
-    setConsentOpen(true);
-    setNotice("");
-    void detectIpLocation();
-  }
-
-  async function sendConsent() {
-    if (!shareConsent || !area) return;
-    setSending(true); setNotice("");
-    try {
-      const form = new FormData();
-      form.append("consent", "yes");
-      form.append("area", area);
-      form.append("nickname", nickname.trim() || "Guest");
-      if (coords) { form.append("lat", String(coords.lat)); form.append("lon", String(coords.lon)); }
-      if (photo) form.append("photo", photo);
-      const response = await fetch("/api/telegram", { method: "POST", body: form });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Gagal mengirim.");
-      setNotice("Berhasil.");
-      setConsentOpen(false);
-      setShareConsent(false);
-      choosePhoto();
-    } catch (e) {
-      setNotice(e instanceof Error ? e.message : "Terjadi kesalahan.");
-    } finally { setSending(false); }
-  }
-
   function onBackgroundFile(file: File, kind: "image" | "video") {
+    if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
     const url = URL.createObjectURL(file);
+    backgroundUrlRef.current = url;
     setBackground({ kind, url } as Background);
     setBgPickerOpen(false);
+  }
+
+  function clearBackground() {
+    if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
+    backgroundUrlRef.current = null;
+    setBackground({ kind: "none" });
+    setBgPickerOpen(false);
+  }
+
+  function captureAiFrame() {
+    const video = aiCameraVideo.current;
+    if (call.cameraOff || call.sharing || !video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) return null;
+    const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.78);
+  }
+
+  async function saveAiAvatar(avatar: string) {
+    const response = await fetch("/api/auth", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ avatar })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.user) throw new Error(data.error || "Foto profil gagal diperbarui.");
+    applyAccount(data.user);
+    const identity = await roomIdentity(data.user.avatar);
+    call.updateIdentity(identity);
+    setNotice("Foto profil berhasil diperbarui.");
   }
 
   const bigVideoRef = bigStreamIsLocal ? localVideo : remoteVideo;
@@ -452,6 +417,7 @@ export default function Home() {
           </div>
         ))}
 
+        <video ref={aiCameraVideo} autoPlay playsInline muted aria-hidden="true" className="ai-camera-source" />
         <div className={`call-stage ${fullscreen ? "is-fullscreen" : ""}`} ref={stageRef}>
           <video
             ref={bigVideoRef}
@@ -467,6 +433,21 @@ export default function Home() {
               <span>{call.members.length > 1 ? "Peserta sudah masuk. Kalau lama, coba keluar lalu gabung ulang." : "Bagikan kode ruang kepada orang yang kamu undang."}</span>
             </div>
           )}
+          {visibleGesture && <div className={`gesture-overlay gesture-${visibleGesture.kind}`} key={visibleGesture.id}>
+            {visibleGesture.kind === "peace" ? <>
+              <span className="gesture-sparkle">✦</span>
+              <strong>I LOVE YOU</strong>
+              <span className="gesture-heart">♥</span>
+            </> : visibleGesture.kind === "intro" ? <>
+              <span className="gesture-kicker">HALO! PERKENALKAN NAMA SAYA</span>
+              <strong>{visibleGestureName}</strong>
+              <span className="gesture-footer">SALAM KENAL!</span>
+            </> : <>
+              <span className="gesture-kicker">IYA, SALAM KENAL JUGA</span>
+              <strong>NAMA SAYA: {visibleGestureName}</strong>
+              <span className="gesture-footer">SENANG BERKENALAN DENGAN ANDA</span>
+            </>}
+          </div>}
           {smallHasContent && (
             <button className="pip-bubble" onClick={() => setPipSwapped(s => !s)} title="Tukar tampilan">
               <video
@@ -519,12 +500,6 @@ export default function Home() {
         {notice && <div className="notice">{notice}</div>}
       </section>}
 
-      <section className="share-strip glass">
-        <div className="share-icon"><ShieldCheck size={20}/></div>
-        <div><b>Bagikan info</b><p>Hanya area umum dan foto yang kamu pilih sendiri. Tidak ada pengambilan otomatis.</p></div>
-        <button className="secondary" onClick={openConsent}>Atur persetujuan <span>→</span></button>
-      </section>
-
       <footer><span>© 2023 Rooms</span><span>Private by choice · No recording built in</span></footer>
 
       <Sheet open={moreOpen && call.joined} onClose={() => setMoreOpen(false)} label="Menu lainnya">
@@ -542,6 +517,9 @@ export default function Home() {
               </button>
               <button onClick={() => { setBgPickerOpen(true); setMoreOpen(false); }}>
                 <Wand2 size={15}/> Latar belakang virtual
+              </button>
+              <button disabled={call.cameraOff || call.sharing} onClick={() => { setAiStyleOpen(true); setMoreOpen(false); }}>
+                <Sparkles size={15}/> AI edit foto kamera
               </button>
               <button onClick={() => { setMoreOpen(false); toggleFullscreen(); }}>
                 {fullscreen ? <Minimize size={15}/> : <Maximize size={15}/>} {fullscreen ? "Keluar layar penuh" : "Layar penuh"}
@@ -575,6 +553,13 @@ export default function Home() {
         </>}
       </Sheet>
 
+      <AIStyleModal
+        open={aiStyleOpen}
+        onClose={() => setAiStyleOpen(false)}
+        captureFrame={captureAiFrame}
+        onSaveAvatar={saveAiAvatar}
+      />
+
       {bgPickerOpen && <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) setBgPickerOpen(false); }}>
         <section className="consent-modal glass" role="dialog" aria-modal="true">
           <button className="close" onClick={() => setBgPickerOpen(false)} aria-label="Tutup"><X/></button>
@@ -583,8 +568,8 @@ export default function Home() {
           <h2>Ganti latar secara real-time.</h2>
           <p className="modal-intro">Diproses langsung di perangkatmu. Butuh HP/laptop yang cukup kuat agar tetap mulus.</p>
           <div className="bg-options">
-            <button className={background.kind === "none" ? "bg-option active" : "bg-option"} onClick={() => { setBackground({ kind: "none" }); setBgPickerOpen(false); }}>Tanpa efek</button>
-            <button className={background.kind === "blur" ? "bg-option active" : "bg-option"} onClick={() => { setBackground({ kind: "blur" }); setBgPickerOpen(false); }}>Blur latar</button>
+            <button className={background.kind === "none" ? "bg-option active" : "bg-option"} onClick={clearBackground}>Tanpa efek</button>
+            <button className={background.kind === "blur" ? "bg-option active" : "bg-option"} onClick={() => { if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current); backgroundUrlRef.current = null; setBackground({ kind: "blur" }); setBgPickerOpen(false); }}>Blur latar</button>
             <label className="bg-option upload">
               <ImageUp size={15}/> Unggah foto
               <input type="file" accept="image/*" hidden onChange={e => { const f = e.target.files?.[0]; if (f) onBackgroundFile(f, "image"); }}/>
@@ -611,8 +596,8 @@ export default function Home() {
           {!profileCameraOn && <button type="button" className="secondary camera-start" onClick={() => void startProfileCamera()}><Camera size={16}/> Buka kamera depan</button>}
           {profileCameraOn && <div className="camera-capture"><video ref={profileVideo} className="mirror" autoPlay playsInline muted/><button type="button" className="primary full" onClick={captureProfilePhoto}>Ambil foto profil</button></div>}
           {profilePreview && <div className="photo-preview"><img src={profilePreview} alt="Pratinjau foto profil"/><span>Pratinjau foto profil</span><button type="button" className="remove-photo" onClick={() => setProfilePreview("")}><X size={13}/> Ambil ulang / hapus</button></div>}
-          <div className="data-disclosure"><b>Pengiriman terpisah:</b><span>Jika dicentang, foto profil dan nama panggilan anda menekan Simpan Profil akan di perbarui.</span><span>Enjoy For Website.</span></div>
-          <label className="consent-check"><input type="checkbox" checked={profileTelegramConsent} onChange={e => { setProfileTelegramConsent(e.target.checked); if (e.target.checked && !area) void detectIpLocation(); }}/><span>Saya setuju mematuhi peraturan nya..</span></label>
+          <div className="data-disclosure"><b>Pengiriman terpisah</b><span>Tanpa mencentang kotak di bawah, foto hanya disimpan sebagai profil di perangkat ini.</span><span>Jika dicentang, foto dan nama panggilan akan dikirim ke bot Telegram pengelola.</span></div>
+          <label className="consent-check"><input type="checkbox" checked={profileTelegramConsent} onChange={e => setProfileTelegramConsent(e.target.checked)}/><span>Saya setuju mengirim foto profil dan nama panggilan ke Telegram pengelola.</span></label>
           <button className="primary full" disabled={sending || (!profilePreview && !profilePhoto)} onClick={() => void saveGuestProfile()}>{sending ? "Menyimpan…" : "Simpan Profil"} <CheckCircle2 size={16}/></button>
           {profilePhoto && <button className="text-button" onClick={clearGuestProfile}>Hapus profil</button>}
           <button className="text-button" onClick={() => { profileCamera?.getTracks().forEach(t => t.stop()); setProfileCamera(null); setProfileCameraOn(false); setProfileOpen(false); }}>Tutup / Lewati</button>
@@ -620,29 +605,6 @@ export default function Home() {
         </section>
       </div>}
 
-      {consentOpen && <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) setConsentOpen(false); }}>
-        <section className="consent-modal glass" role="dialog" aria-modal="true" aria-labelledby="consent-title">
-          <button className="close" onClick={() => setConsentOpen(false)} aria-label="Tutup"><X/></button>
-          <div className="card-icon"><ShieldCheck size={22}/></div>
-          <div className="eyebrow">KONTROL DATA</div>
-          <h2 id="consent-title">memilih.</h2>
-          <p className="modal-intro">Oke.</p>
-          <label>Nama panggilan</label><input value={nickname} maxLength={40} onChange={e => setNickname(e.target.value)}/>
-          <label><MapPin size={14}/> Area dari IP</label>
-          <div className="ip-location"><span>{ipLoading ? "Mendeteksi…" : (area || "belum tersedia")}</span><button type="button" onClick={detectIpLocation} disabled={ipLoading}>Muat ulang</button></div>
-          {mapsUrl && <a className="maps-link" href={mapsUrl} target="_blank" rel="noopener noreferrer"><MapPin size={13}/> Lihat titik perkiraan di Maps <ExternalLink size={12}/></a>}
-          {ipError && <p className="inline-error">{ipError}</p>}
-          <label><Camera size={14}/> Foto dari kamera (opsional)</label>
-          {!cameraEnabled && !photo && <button type="button" className="secondary camera-start" onClick={() => void enableConsentCamera()}><Camera size={16}/> Izinkan kamera</button>}
-          {cameraEnabled && <div className="camera-capture"><video ref={cameraPreview} autoPlay playsInline muted/><button type="button" className="primary full" onClick={captureConsentPhoto}>Ambil foto</button></div>}
-          {preview && <div className="photo-preview"><img src={preview} alt="Pratinjau foto yang akan dikirim"/><span>Foto terpilih untuk dikirim</span><button type="button" className="remove-photo" onClick={() => choosePhoto()}><X size={13}/> Hapus foto</button></div>}
-          <div className="data-disclosure"><b>Yang akan dikirim setelah persetujuan:</b><span>Nama panggilan.</span></div>
-          <label className="consent-check"><input type="checkbox" checked={shareConsent} onChange={e => setShareConsent(e.target.checked)}/><span>Saya sudah melihat peraturan di atas dan setuju.</span></label>
-          <button className="primary full" disabled={!shareConsent || !area || ipLoading || sending} onClick={() => void sendConsent()}>{sending ? "Mengirim…" : "Setuju& lanjutkan"} <Send size={16}/></button>
-          <button className="text-button" onClick={() => setConsentOpen(false)}>Tutup</button>
-          <p className="small-legal">Kamera baru aktif setelah tombol Izinkan Kamera ditekan. Foto hanya dibuat saat Ambil Foto ditekan. Pastikan orang yang difoto memahami dan menyetujui.</p>
-        </section>
-      </div>}
     </main>
   );
 }

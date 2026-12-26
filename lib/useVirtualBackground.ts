@@ -8,13 +8,25 @@ type Background =
   | { kind: "image"; url: string }
   | { kind: "video"; url: string };
 
+function drawCover(
+  ctx: CanvasRenderingContext2D,
+  media: CanvasImageSource & { videoWidth?: number; videoHeight?: number; naturalWidth?: number; naturalHeight?: number },
+  width: number,
+  height: number
+) {
+  const sourceWidth = media.videoWidth || media.naturalWidth || width;
+  const sourceHeight = media.videoHeight || media.naturalHeight || height;
+  const scale = Math.max(width / sourceWidth, height / sourceHeight);
+  const drawWidth = sourceWidth * scale;
+  const drawHeight = sourceHeight * scale;
+  ctx.drawImage(media, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
+}
+
 /**
- * Takes the raw camera MediaStream and, when enabled, returns a processed
- * MediaStream whose video track is a canvas feed with the person segmented
- * out in real time and composited over a custom photo/video background
- * (or a blurred version of the real room). Falls back to the original
- * stream whenever segmentation isn't available or fails, so the call never
- * breaks because of this feature.
+ * Replaces only the camera background. The segmentation mask has its own
+ * (smaller) dimensions, so it is expanded to the camera canvas before being
+ * applied as an alpha mask. This avoids leaving the full person frame visible
+ * over the background or producing black video output.
  */
 export function useVirtualBackground(sourceStream: MediaStream | null, background: Background) {
   const [outputStream, setOutputStream] = useState<MediaStream | null>(null);
@@ -24,11 +36,12 @@ export function useVirtualBackground(sourceStream: MediaStream | null, backgroun
   const rafRef = useRef<number>(0);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const bgMediaRef = useRef<HTMLImageElement | HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     if (background.kind === "none" || !sourceStream) {
       setOutputStream(null);
+      setReady(false);
+      setError("");
       return;
     }
 
@@ -39,19 +52,31 @@ export function useVirtualBackground(sourceStream: MediaStream | null, backgroun
       try {
         const vision = await import("@mediapipe/tasks-vision");
         const fileset = await vision.FilesetResolver.forVisionTasks(
-          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm"
         );
         if (!segmenterRef.current) {
-          segmenterRef.current = await vision.ImageSegmenter.createFromOptions(fileset, {
-            baseOptions: {
-              modelAssetPath:
-                "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite",
-              delegate: "GPU"
-            },
-            runningMode: "VIDEO",
-            outputCategoryMask: true,
-            outputConfidenceMasks: false
-          });
+          try {
+            segmenterRef.current = await vision.ImageSegmenter.createFromOptions(fileset, {
+              baseOptions: {
+                modelAssetPath: "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite",
+                delegate: "GPU"
+              },
+              runningMode: "VIDEO",
+              outputCategoryMask: true,
+              outputConfidenceMasks: false
+            });
+          } catch {
+            // A CPU fallback is important for phones whose browser cannot use WebGL compute.
+            segmenterRef.current = await vision.ImageSegmenter.createFromOptions(fileset, {
+              baseOptions: {
+                modelAssetPath: "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite",
+                delegate: "CPU"
+              },
+              runningMode: "VIDEO",
+              outputCategoryMask: true,
+              outputConfidenceMasks: false
+            });
+          }
         }
         if (cancelled) return;
 
@@ -65,9 +90,8 @@ export function useVirtualBackground(sourceStream: MediaStream | null, backgroun
         let bgMedia: HTMLImageElement | HTMLVideoElement | null = null;
         if (background.kind === "image") {
           const img = new Image();
-          img.crossOrigin = "anonymous";
           img.src = background.url;
-          await img.decode().catch(() => {});
+          await img.decode();
           bgMedia = img;
         } else if (background.kind === "video") {
           const vid = document.createElement("video");
@@ -75,73 +99,120 @@ export function useVirtualBackground(sourceStream: MediaStream | null, backgroun
           vid.loop = true;
           vid.muted = true;
           vid.playsInline = true;
-          await vid.play().catch(() => {});
+          vid.preload = "auto";
+          await new Promise<void>((resolve, reject) => {
+            const timeout = window.setTimeout(() => reject(new Error("Video latar tidak bisa dimuat.")), 12_000);
+            const done = () => { window.clearTimeout(timeout); resolve(); };
+            vid.addEventListener("loadeddata", done, { once: true });
+            vid.addEventListener("error", () => { window.clearTimeout(timeout); reject(new Error("Format video latar tidak didukung.")); }, { once: true });
+            vid.load();
+          });
+          await vid.play();
           bgMedia = vid;
         }
+        if (cancelled) return;
         bgMediaRef.current = bgMedia;
 
         const canvas = document.createElement("canvas");
-        canvasRef.current = canvas;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) throw new Error("Canvas tidak didukung.");
+        const outputCtx = canvas.getContext("2d", { alpha: false });
+        const foreground = document.createElement("canvas");
+        const foregroundCtx = foreground.getContext("2d");
+        const maskCanvas = document.createElement("canvas");
+        const maskCtx = maskCanvas.getContext("2d");
+        if (!outputCtx || !foregroundCtx || !maskCtx) throw new Error("Canvas tidak didukung browser ini.");
 
-        const audioTracks = sourceStream?.getAudioTracks() ?? [];
+        const audioTracks = sourceStream.getAudioTracks();
         setReady(true);
         setError("");
 
+        let lastSegmentationAt = 0;
         const loop = () => {
           if (cancelled) return;
-          const v = videoElRef.current;
-          const seg = segmenterRef.current;
-          if (v && seg && v.videoWidth) {
-            canvas.width = v.videoWidth;
-            canvas.height = v.videoHeight;
-            seg.segmentForVideo(v, performance.now(), (result: any) => {
-              const mask = result.categoryMask?.getAsUint8Array();
-              ctx.save();
-              // Background layer
+          const camera = videoElRef.current;
+          const segmenter = segmenterRef.current;
+          const frameTime = performance.now();
+          // 15 processed frames/second is a deliberate mobile-friendly balance.
+          if (camera && segmenter && camera.videoWidth > 0 && camera.videoHeight > 0 && frameTime - lastSegmentationAt >= 66) {
+            lastSegmentationAt = frameTime;
+            const width = camera.videoWidth;
+            const height = camera.videoHeight;
+            if (canvas.width !== width || canvas.height !== height) {
+              canvas.width = width;
+              canvas.height = height;
+              foreground.width = width;
+              foreground.height = height;
+            }
+
+            segmenter.segmentForVideo(camera, performance.now(), (result: any) => {
+              if (cancelled) return;
+              outputCtx.save();
+              outputCtx.clearRect(0, 0, width, height);
+
+              // Draw the selected background first, filling the whole canvas.
               if (background.kind === "blur") {
-                ctx.filter = "blur(18px)";
-                ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-                ctx.filter = "none";
+                outputCtx.filter = "blur(18px)";
+                outputCtx.drawImage(camera, -18, -18, width + 36, height + 36);
+                outputCtx.filter = "none";
               } else if (bgMediaRef.current) {
-                ctx.drawImage(bgMediaRef.current, 0, 0, canvas.width, canvas.height);
-              } else {
-                ctx.fillStyle = "#101316";
-                ctx.fillRect(0, 0, canvas.width, canvas.height);
-              }
-              // Foreground: draw camera frame, then punch out background pixels using the mask
-              if (mask) {
-                const frame = document.createElement("canvas");
-                frame.width = canvas.width;
-                frame.height = canvas.height;
-                const fctx = frame.getContext("2d")!;
-                fctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-                const imgData = fctx.getImageData(0, 0, canvas.width, canvas.height);
-                for (let i = 0; i < mask.length; i++) {
-                  // category 0 = background in the selfie segmenter model
-                  if (mask[i] === 0) imgData.data[i * 4 + 3] = 0;
+                const media = bgMediaRef.current;
+                const mediaReady = media instanceof HTMLVideoElement
+                  ? media.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+                  : media.naturalWidth > 0;
+                if (mediaReady) drawCover(outputCtx, media, width, height);
+                else {
+                  outputCtx.fillStyle = "#11151b";
+                  outputCtx.fillRect(0, 0, width, height);
                 }
-                fctx.putImageData(imgData, 0, 0);
-                ctx.drawImage(frame, 0, 0);
               } else {
-                ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+                outputCtx.fillStyle = "#11151b";
+                outputCtx.fillRect(0, 0, width, height);
               }
-              ctx.restore();
+
+              // Build a full-resolution foreground and apply the lower-resolution mask.
+              foregroundCtx.clearRect(0, 0, width, height);
+              foregroundCtx.drawImage(camera, 0, 0, width, height);
+              const categoryMask = result.categoryMask;
+              if (categoryMask) {
+                const maskWidth = Number(categoryMask.width) || width;
+                const maskHeight = Number(categoryMask.height) || height;
+                const labels = categoryMask.getAsUint8Array();
+                maskCanvas.width = maskWidth;
+                maskCanvas.height = maskHeight;
+                const pixels = maskCtx.createImageData(maskWidth, maskHeight);
+                const pixelCount = Math.min(labels.length, maskWidth * maskHeight);
+                for (let i = 0; i < pixelCount; i++) {
+                  const offset = i * 4;
+                  const person = labels[i] !== 0;
+                  pixels.data[offset] = 255;
+                  pixels.data[offset + 1] = 255;
+                  pixels.data[offset + 2] = 255;
+                  pixels.data[offset + 3] = person ? 255 : 0;
+                }
+                maskCtx.putImageData(pixels, 0, 0);
+                foregroundCtx.globalCompositeOperation = "destination-in";
+                foregroundCtx.filter = "blur(1px)";
+                foregroundCtx.drawImage(maskCanvas, 0, 0, width, height);
+                foregroundCtx.filter = "none";
+                foregroundCtx.globalCompositeOperation = "source-over";
+              }
+              outputCtx.drawImage(foreground, 0, 0, width, height);
+              outputCtx.restore();
+              categoryMask?.close?.();
             });
           }
           rafRef.current = requestAnimationFrame(loop);
         };
         rafRef.current = requestAnimationFrame(loop);
 
-        const canvasStream = canvas.captureStream(30);
-        audioTracks.forEach(t => canvasStream.addTrack(t));
+        const canvasStream = canvas.captureStream(24);
+        audioTracks.forEach(track => canvasStream.addTrack(track));
         stream = canvasStream;
         if (!cancelled) setOutputStream(canvasStream);
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : "Latar belakang virtual tidak tersedia di perangkat ini.");
           setOutputStream(null);
+          setReady(false);
         }
       }
     }
@@ -155,10 +226,17 @@ export function useVirtualBackground(sourceStream: MediaStream | null, backgroun
       videoElRef.current = null;
       if (bgMediaRef.current instanceof HTMLVideoElement) bgMediaRef.current.pause();
       bgMediaRef.current = null;
-      stream?.getVideoTracks().forEach(t => t.stop());
+      // Only stop the canvas-generated video track. The audio tracks are shared
+      // with the original camera stream and must stay alive when changing effects.
+      stream?.getVideoTracks().forEach(track => track.stop());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceStream, background.kind, background.kind === "image" || background.kind === "video" ? (background as any).url : ""]);
+  }, [sourceStream, background.kind, background.kind === "image" || background.kind === "video" ? background.url : ""]);
+
+  useEffect(() => () => {
+    segmenterRef.current?.close?.();
+    segmenterRef.current = null;
+  }, []);
 
   return { outputStream, ready, error };
 }

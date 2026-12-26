@@ -55,6 +55,10 @@ create table if not exists app_users (
   password_hash text not null,
   avatar text not null,
   consented_at timestamptz not null,
+  data_visibility_consent boolean not null default false,
+  registration_ip text,
+  registration_location text,
+  last_seen timestamptz,
   created_at timestamptz not null default now()
 );
 alter table app_users enable row level security;

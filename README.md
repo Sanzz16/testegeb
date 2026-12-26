@@ -1,112 +1,104 @@
-# Sanzxmzz Private Video Rooms
+# Privat Rooms — Video Room Project
 
-Next.js guest-only private 1:1 video room starter with Supabase Realtime signaling, WebRTC video/audio, room chat, and an **optional, explicit** Telegram share form.
+Aplikasi Next.js untuk ruang video privat 1:1, chat room, background virtual, gesture overlay, dan dashboard developer.
 
-## Important privacy behavior
-- No automatic GPS collection, selfie capture, camera snapshot, screen capture, or recording.
-- The optional Telegram form detects approximate city/region/country from the visitor IP when opened. IP geolocation can be inaccurate and is not GPS.
-- Camera access starts only after the visitor presses the camera-permission button. A still photo is captured only after they press “Ambil Foto”.
-- The guest sees the approximate area and photo preview, checks consent, then presses the final Send button. They can skip the form.
-- Raw IP, GPS coordinates, live camera video, and call recordings are not sent by this feature.
-- Do not capture or send another person's photo or personal data without their informed permission.
-- Telegram is an external service. Only share data when the person understands who receives it and why.
-- The Telegram Bot Token and Chat ID are server-only environment variables. Never prefix them with `NEXT_PUBLIC_`.
+## Fitur
+
+- **Akun**: daftar/login memakai username dan password. Password disimpan dalam bentuk hash scrypt dan tidak ditampilkan di dashboard.
+- **Foto profil**: pendaftaran hanya memakai kamera langsung. Tidak ada pilihan galeri.
+- **Persetujuan data**: saat daftar, pengguna melihat pemberitahuan bahwa dashboard developer akan menampilkan username, avatar, IP pendaftaran, dan perkiraan area dari IP. Lokasi hanya perkiraan IP, bukan GPS. Tanpa persetujuan, pendaftaran tidak dilanjutkan.
+- **Developer dashboard**: `/xx/xxx/xx/developer`. Daftar pengguna, status online, IP dan area, jumlah room aktif, anggota aktif, serta tombol menutup room satu per satu.
+- **Room**: maksimal dua anggota, kode undangan, persetujuan masuk, chat bersama, daftar anggota, dan kontrol owner.
+- **Inspeksi room**: developer dapat membuka detail anggota dalam mode baca-saja. Developer tidak bergabung diam-diam ke panggilan audio/video dan tidak disembunyikan dari anggota.
+- **Background virtual**: blur atau mengganti latar dengan foto/video. Segmentasi berjalan di perangkat pengguna; frame kamera tidak dikirim ke layanan AI untuk efek ini.
+- **Gesture overlay**: deteksi lokal dengan MediaPipe sekitar 6–7 kali per detik. ✌️ menampilkan “I LOVE YOU”; 🤟 menampilkan salam perkenalan otomatis dengan username; 🤘 menampilkan balasan salam. Frame tangan tidak diunggah ke server.
+- **AI portrait**: mengambil satu frame kamera setelah pengguna menyetujui, lalu mengirim foto itu ke OpenRouter untuk membuat variasi gaya. Hasil bisa dipakai sebagai avatar. Ini bukan pengeditan video secara frame-by-frame.
+- **Telegram opsional**: pengiriman foto profil Guest hanya terjadi bila pengguna mencentang persetujuan terpisah lalu menekan Simpan Profil. Pendaftaran tidak otomatis mengirim IP, lokasi, atau foto ke Telegram.
 
 ## 1. Install
+
+Gunakan Node.js 20.9 atau lebih baru.
+
 ```bash
 npm install
 cp .env.example .env.local
 npm run dev
 ```
-Open http://localhost:3000.
 
-## 2. Configure Supabase
-1. Create a Supabase project.
-2. Copy Project URL and anon/public key into `.env.local`.
-3. Enable Realtime for your project.
-4. Open the SQL editor and run `supabase/schema.sql` once — this creates the `room_messages` table that chat now reads/writes, with Row Level Security policies and Realtime enabled for it.
-5. The app uses Realtime Broadcast channels for WebRTC signaling and Realtime Postgres Changes (on `room_messages`) for chat.
+Buka `http://localhost:3000`.
 
-Add these to `.env.local`:
+## 2. Supabase
+
+1. Buat project Supabase.
+2. Masukkan Project URL, anon key, dan service role key ke environment.
+3. Buka SQL Editor Supabase.
+4. Jalankan `supabase/schema.sql` terlebih dahulu.
+5. Jalankan `supabase/migration-admin.sql` setelahnya. Migration ini membuat tabel room dan kolom metadata online/consent.
+6. Aktifkan Supabase Realtime untuk tabel `room_messages`.
+
+Environment Supabase yang diperlukan:
+
 ```env
 NEXT_PUBLIC_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=YOUR_SUPABASE_ANON_KEY
+SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
+SESSION_SECRET=buat-random-string-minimal-32-karakter
 ```
 
-## 3. Configure Telegram (optional)
-1. Create a bot using Telegram's official BotFather.
-2. Start a chat with the bot, or add it to the destination group.
-3. Obtain the destination chat ID using your own Telegram admin setup.
-4. Set server environment variables:
+Jangan pernah menaruh `SUPABASE_SERVICE_ROLE_KEY` atau `SESSION_SECRET` di variabel `NEXT_PUBLIC_`.
+
+## 3. Developer dashboard
+
+Buat akun developer melalui halaman daftar seperti akun biasa, lalu atur username akun itu di environment server:
+
+```env
+DEVELOPER_USERNAME=username_developer_yang_sudah_terdaftar
+```
+
+Login ke website menggunakan akun tersebut, lalu buka `/xx/xxx/xx/developer`.
+
+URL itu bukan pengaman. Server memeriksa cookie sesi login yang ditandatangani dan mencocokkan username dengan `DEVELOPER_USERNAME`. IP/lokasi hanya disimpan setelah pengguna menyetujui pemberitahuan pada pendaftaran. Akun lama yang dibuat sebelum kolom metadata tersedia tidak memiliki riwayat IP/lokasi, sehingga dashboard akan menampilkan “Belum terekam” atau “Tidak tersedia”.
+
+Status online dihitung dari heartbeat akun dalam 45 detik terakhir. Anggota room aktif dihitung dari heartbeat room terbaru. Tombol Tutup Ruang menghapus satu room, anggota, dan chat room terkait; tombol Tutup semua room menutup seluruh room yang ada beserta chat-nya.
+
+## 4. OpenRouter AI portrait
+
+Tambahkan environment server berikut di `.env.local` atau Vercel Project Settings:
+
+```env
+OPENROUTER_API_KEY=your_openrouter_api_key
+OPENROUTER_IMAGE_MODEL=bytedance-seed/seedream-5-0-flash
+NEXT_PUBLIC_SITE_URL=https://domain-website-kamu.example
+```
+
+`OPENROUTER_API_KEY` wajib server-only. Jangan gunakan `NEXT_PUBLIC_OPENROUTER_API_KEY`.
+
+Di dalam room buka menu `…` → `AI edit foto kamera`. Pengguna harus mencentang persetujuan setiap kali membuka editor. Hanya satu jepretan yang dikirim saat tombol Buat AI Portrait ditekan; bukan live stream. Permintaan dibatasi pada satu kali per 15 detik per akun pada instance server. Biaya model/provider dapat berubah; cek saldo dan harga OpenRouter sebelum digunakan.
+
+## 5. Telegram (opsional)
+
 ```env
 TELEGRAM_BOT_TOKEN=your_bot_token
 TELEGRAM_CHAT_ID=your_destination_chat_id
 ```
-The API route `app/api/telegram/route.ts` sends the captured still photo (if any) and consented approximate IP area to Telegram. The route validates image type and size (max 5 MB). The token is not sent to the browser. The IP lookup route is `app/api/location/route.ts`; it returns coarse location only and does not return the raw IP to the client.
 
-## 4. Deploy to Vercel
-1. Push this folder to GitHub.
-2. Import the repository in Vercel.
-3. Add the same environment variables in Project Settings → Environment Variables.
-4. Deploy. Camera, microphone and screen sharing require HTTPS (Vercel provides it).
+Telegram hanya dipakai untuk checkbox pengiriman foto profil Guest pada pengaturan profil. IP dan area lokasi tidak ikut dikirim. Endpoint memerlukan sesi akun dan memvalidasi tipe/ukuran foto.
 
-## 5. VPS
-Use Node.js 20.9+:
-```bash
-npm install
-npm run build
-npm run start
-```
-Run behind a reverse proxy with HTTPS and configure the environment variables in the server process.
+## 6. Deploy ke Vercel
 
-## 6. Optional TURN
-STUN alone may fail on some networks. Add a TURN provider's values:
-```env
-NEXT_PUBLIC_TURN_URL=turn:your-turn-host:3478
-NEXT_PUBLIC_TURN_USERNAME=...
-NEXT_PUBLIC_TURN_CREDENTIAL=...
-```
-TURN credentials placed in `NEXT_PUBLIC_` variables are visible to visitors. Use short-lived credentials from a server endpoint for production.
+1. Push folder project ke GitHub.
+2. Import repository di Vercel.
+3. Masukkan seluruh environment variable yang diperlukan pada Project Settings → Environment Variables.
+4. Jalankan deploy ulang setelah env dan migration Supabase siap.
 
-## Limitations before production
-- This is a starter, not a hardened conferencing service.
-- Supabase Broadcast signaling is not a complete room authorization system; room codes are not access control.
-- Add rate limits, room expiry, membership authorization, abuse reporting, and TURN credential issuing before public use.
-- WebRTC connection behavior varies by browser and network. Test with two separate devices.
-- Telegram form is optional and independent from joining a room.
+Kamera, mikrofon, WebRTC, dan screen sharing memerlukan HTTPS. Vercel menyediakan HTTPS untuk domain deployment.
 
+## 7. Catatan teknis dan batasan
 
-## What changed in this update
-- **Chat is no longer browser-only.** It's now stored in a Supabase table (`room_messages`) and pushed to both guests in real time, so a refresh or a late join still shows the full history instead of only whatever the current tab happened to receive. Run `supabase/schema.sql` once in your project's SQL editor before using chat.
-- **"Gagal terus" IP lookup fixed.** `/api/location` now tries three IP-geolocation providers in order (ipapi.co → ipwho.is → ip-api.com) instead of failing the whole feature when one of them is rate-limited or down.
-- **Telegram now has a "Lihat area di Maps" button** under the photo/message, linking straight to the approximate IP-based center point on Google Maps. Still IP-based, not GPS — same privacy posture as before, just easier to check at a glance.
-- **Fixed the flaky connect.** The old signaling always made both sides send an offer at the same time, which could collide and silently leave the call stuck on "menunggu peserta" even though both people had joined. It now uses the standard WebRTC *perfect negotiation* pattern (one polite, one not) plus a pending-ICE-candidate queue, so a cold connect is reliable.
-- **Screen share actually shows your own screen now.** Previously the remote side received your screen, but your own preview kept showing your camera — it looked broken even though it technically worked. Your tile now mirrors what you're sending, your screen-share stream is properly stopped when you turn sharing off (it used to keep running invisibly), and a small camera bubble stays visible while you share so the other person can still see your face.
-- **Call layout is now WhatsApp/Meet-style**: the other person fills the screen, you're a small tappable bubble in the corner (tap to swap), and there's a dedicated fullscreen button plus tap-to-fullscreen on the stage.
-- **Camera mirroring fixed**: your own preview (room, profile photo, and the quick consent photo) is mirrored like a real mirror, the way every other call app does it; the saved photos themselves are not flipped.
-- **Data saver mode**: a toggle in the "…" menu drops resolution/frame rate and caps the outgoing bitrate for weak connections.
-- **Real-time virtual background**: in the "…" menu you can blur your background or swap in your own photo/video, processed live on your device with on-device segmentation (`@mediapipe/tasks-vision`). This needs a reasonably capable phone/laptop to stay smooth, and it quietly turns itself off if the device can't run it.
-- **Invite links now actually prefill the room code** (`?room=CODE` from "Salin undangan" previously did nothing on open).
-- **Visual refresh**: an iOS-style "liquid glass" look (deeper blur/saturation, specular highlight on glass panels, spring-based motion, safe-area aware for notches) across the whole app. All icons are SVG (via `lucide-react`), so nothing here is raster/bitmap.
-
-A note on the two Shopify skills that were mentioned: this project is a Next.js/React app, not a Shopify theme, so `.liquid` template skills don't apply here — there's no Liquid templating layer to use them on. The "liquid glass" *visual style* has been applied directly in `app/globals.css` and the component markup instead.
-
-## Guest profile
-- Guest can set a display name and capture their own profile avatar using the front camera after explicitly granting browser permission.
-- The guest sees a preview before saving. The profile is stored in that browser's localStorage for this starter build.
-- Sending the avatar and display name to Telegram is a separate opt-in checkbox. It is sent only when the guest presses “Simpan Profil”.
-- This starter does not provide cross-device profile retrieval. For shared profiles across devices, add a Supabase table and private Storage bucket with access policies before production.
-
-
-## Akun, anggota, dan menu (update terbaru)
-1. Jalankan ulang bagian `app_users` di `supabase/schema.sql` pada SQL editor.
-2. Tambahkan env server: `SUPABASE_SERVICE_ROLE_KEY`, `SESSION_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, lalu redeploy.
-
-- Membuat/gabung ruang sekarang wajib punya akun (pembatasan di tampilan; signaling ruang masih memakai anon key).
-- Saat daftar, setelah persetujuan dicentang: foto profil, username, IP, merek/model HP, dan lokasi GPS (sekali, jika diizinkan) dikirim ke Telegram admin. Ini menggantikan catatan "tidak ada GPS otomatis" di atas untuk alur pendaftaran.
-- Di jaringan seluler, video bisa gagal tersambung tanpa server TURN.
-
-## Admin ruang
-- Jalankan `supabase/migration-admin.sql` sekali. Ruang lama perlu dibuat ulang.
-- Pembuat ruang adalah admin: persetujuan masuk, watermark ruang pribadi, kick / kick senyap, hapus pesan.
-- Watermark tidak memblokir screenshot atau rekaman; web tidak punya kemampuan itu.
+- Tes panggilan menggunakan dua perangkat/browser berbeda.
+- Kualitas WebRTC tergantung jaringan. TURN server opsional dapat membantu jaringan yang membatasi koneksi peer-to-peer.
+- Background virtual dan gesture memakai pemrosesan lokal dan dapat lebih berat pada ponsel kelas bawah. Gesture inference dibatasi sekitar 6–7 FPS; segmentasi background sekitar 15 FPS untuk menjaga beban lebih rendah.
+- Generasi gambar OpenRouter tidak cocok untuk memodifikasi setiap frame video secara real-time. Fitur AI disediakan sebagai edit satu foto agar biaya dan latensi tidak membengkak.
+- Developer hanya mendapat tampilan inspeksi room. Tidak ada fitur join room tersembunyi atau pemantauan audio/video secara diam-diam.
+- Ini starter project, bukan layanan konferensi produksi yang sudah diaudit. Sebelum dibuka untuk umum, tambahkan expiry room, rate limit terdistribusi, abuse reporting, monitoring, dan aturan retensi data yang jelas.
+- Konfigurasi reverse proxy harus membersihkan/menetapkan header `X-Forwarded-For` agar alamat IP yang dicatat berasal dari proxy tepercaya.

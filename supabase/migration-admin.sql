@@ -22,3 +22,12 @@ alter table room_members enable row level security;
 -- Chat now goes through the server only, so remove direct browser access.
 drop policy if exists "anon read room messages" on room_messages;
 drop policy if exists "anon insert room messages" on room_messages;
+
+
+-- Presence and consented registration metadata for the developer dashboard.
+alter table app_users add column if not exists data_visibility_consent boolean not null default false;
+alter table app_users add column if not exists registration_ip text;
+alter table app_users add column if not exists registration_location text;
+alter table app_users add column if not exists last_seen timestamptz;
+create index if not exists app_users_last_seen_idx on app_users (last_seen);
+create index if not exists room_members_last_seen_idx on room_members (room_code, status, last_seen);

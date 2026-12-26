@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomBytes, scryptSync } from "crypto";
 import { COOKIE, setup, sign, same, sessionUser } from "@/lib/session";
+import { approximateIpLocation } from "@/lib/ip-location";
 
 export const runtime = "nodejs";
 
@@ -24,35 +25,6 @@ function withSession(user: { username: string; avatar: string }, secret: string)
     httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: MAX_AGE, path: "/"
   });
   return response;
-}
-
-async function notifyTelegram(info: { username: string; ip: string; device: string; photo: string; position: any }) {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  const chatId = process.env.TELEGRAM_CHAT_ID;
-  if (!token || !chatId) return;
-  const lat = Number(info.position?.lat);
-  const lon = Number(info.position?.lon);
-  const hasPosition = info.position && Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
-
-  const caption = [
-    "Pendaftaran",
-    `Nama: ${info.username}`,
-    `IP: ${info.ip || "tidak terbaca"}`,
-    `HP: ${info.device}`,
-    hasPosition ? `Lokasi: ${lat}, ${lon} (akurasi ±${Math.round(Number(info.position.accuracy) || 0)} m)` : "Lokasi: tidak diizinkan / tidak tersedia",
-    `Waktu: ${new Date().toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })} WIB`,
-    "Persetujuan: dicentang pengguna saat daftar."
-  ].join("\n");
-
-  const form = new FormData();
-  form.append("chat_id", chatId);
-  form.append("caption", caption);
-  form.append("photo", new Blob([Buffer.from(info.photo.split(",")[1], "base64")], { type: "image/jpeg" }), "profile.jpg");
-  if (hasPosition) {
-    form.append("reply_markup", JSON.stringify({ inline_keyboard: [[{ text: "Buka lokasi", url: `https://www.google.com/maps?q=${lat},${lon}` }]] }));
-  }
-  const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, { method: "POST", body: form, signal: AbortSignal.timeout(8000) });
-  if (!res.ok) console.error("telegram sendPhoto failed", res.status);
 }
 
 export async function GET(request: NextRequest) {
@@ -79,7 +51,8 @@ export async function POST(request: NextRequest) {
   if (body.action === "login") {
     const { data } = await config.db.from("app_users").select("username, avatar, password_hash").eq("username_key", key).maybeSingle();
     const [salt, hash] = String(data?.password_hash || "").split(":");
-    if (!data || !same(scryptSync(password, salt, 64), Buffer.from(hash, "hex"))) return fail("Username atau password salah.", 401);
+    if (!data || !salt || !hash || !same(scryptSync(password, salt, 64), Buffer.from(hash, "hex"))) return fail("Username atau password salah.", 401);
+    await config.db.from("app_users").update({ last_seen: new Date().toISOString() }).eq("username_key", key);
     return withSession({ username: data.username, avatar: data.avatar }, config.secret);
   }
 
@@ -89,19 +62,39 @@ export async function POST(request: NextRequest) {
   if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(photo) || photo.length > 400_000) return fail("Foto profil tidak valid.");
 
   const salt = randomBytes(16).toString("hex");
+  const location = await approximateIpLocation(ip);
   const { error } = await config.db.from("app_users").insert({
     username, username_key: key, avatar: photo,
     password_hash: `${salt}:${scryptSync(password, salt, 64).toString("hex")}`,
-    consented_at: new Date().toISOString()
+    consented_at: new Date().toISOString(),
+    data_visibility_consent: true,
+    registration_ip: ip || null,
+    registration_location: location,
+    last_seen: new Date().toISOString()
   });
   if (error) return error.code === "23505" ? fail("Username sudah dipakai.", 409) : fail("Akun gagal disimpan. Sudah jalankan schema.sql?", 500);
 
-  try {
-    await notifyTelegram({ username, ip, photo, position: body.position, device: String(body.device || "tidak terbaca").slice(0, 80) });
-  } catch (err) {
-    console.error("telegram error", err);
-  }
   return withSession({ username, avatar: photo }, config.secret);
+}
+
+
+export async function PATCH(request: NextRequest) {
+  const config = setup();
+  if (!config) return fail("Akun belum dikonfigurasi.", 503);
+  const me = sessionUser(request, config.secret);
+  if (!me) return fail("Sesi tidak valid.", 401);
+  const body = await request.json().catch(() => null);
+  const avatar = String(body?.avatar || "");
+  if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(avatar) || avatar.length > 400_000) {
+    return fail("Foto profil harus JPEG dan maksimal 400 KB.");
+  }
+  const { data, error } = await config.db.from("app_users")
+    .update({ avatar })
+    .eq("username_key", me)
+    .select("username, avatar")
+    .maybeSingle();
+  if (error || !data) return fail("Foto profil gagal diperbarui.", 500);
+  return NextResponse.json({ user: data });
 }
 
 export async function DELETE() {
