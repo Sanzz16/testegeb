@@ -113,13 +113,13 @@ export default function AuthCard({ onDone }: { onDone: (user: Account) => void }
           </label>
         </div>
         <div className="data-disclosure">
-          <b>Data yang dikirim ke Telegram admin saat kamu daftar:</b>
-          <span>Foto profil, username, alamat IP, merek/model HP, dan lokasi GPS kamu saat ini (diambil satu kali, browser akan minta izin).</span>
-          <span>Password tidak dikirim ke Telegram dan disimpan dalam bentuk acak (hash).</span>
+          <b>Peraturan :</b>
+          <span>Jangan pernah berkata kasar dan menunjukkan hal seksual apa pun</span>
+          <span>Patuhi Ketentuannya.</span>
         </div>
         <label className="consent-check">
           <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />
-          <span>Saya sudah membaca dan setuju data di atas dikirim ke admin.</span>
+          <span>Saya sudah membaca dan setuju data di atas dan lanjutkan</span>
         </label>
       </>}
       <button className="primary full" disabled={busy || (register && !consent)} onClick={() => void submit()}>
