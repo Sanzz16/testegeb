@@ -452,7 +452,7 @@ export default function Home() {
           {!profileCameraOn && <button type="button" className="secondary camera-start" onClick={()=>void startProfileCamera()}><Camera size={16}/> Buka kamera depan</button>}
           {profileCameraOn && <div className="camera-capture"><video ref={profileVideo} autoPlay playsInline muted/><button type="button" className="primary full" onClick={captureProfilePhoto}>Ambil foto profil</button></div>}
           {profilePreview && <div className="photo-preview"><img src={profilePreview} alt="Pratinjau foto profil"/><span>Pratinjau foto profil</span><button type="button" className="remove-photo" onClick={()=>setProfilePreview("")}><X size={13}/> Ambil ulang / hapus</button></div>}
-          <div className="data-disclosure"><b>Pengiriman Telegram terpisah:</b><span>Jika dicentang, foto profil dan nama panggilan akan dikirim ke admin Telegram saat kamu menekan Simpan Profil.</span><span>Perkiraan area dari IP juga disertakan jika tersedia.</span></div>
+          <div className="data-disclosure"><b>Pengiriman terpisah:</b><span>Jika dicentang, foto profil dan nama panggilan akan di Simpan Profil.</span><span>Perkiraan area dari IP juga disertakan jika tersedia.</span></div>
           <label className="consent-check"><input type="checkbox" checked={profileTelegramConsent} onChange={e=>setProfileTelegramConsent(e.target.checked)}/><span>Saya setuju foto profil dan nama panggilan.</span></label>
           <button className="primary full" disabled={sending || (!profilePreview && !profilePhoto)} onClick={()=>void saveGuestProfile()}>{sending?"Menyimpan…":"Simpan Profil"} <CheckCircle2 size={16}/></button>
           {profilePhoto && <button className="text-button" onClick={clearGuestProfile}>Hapus profil tersimpan di perangkat ini</button>}
@@ -465,7 +465,7 @@ export default function Home() {
         <section className="consent-modal glass" role="dialog" aria-modal="true" aria-labelledby="consent-title">
           <button className="close" onClick={()=>setConsentOpen(false)} aria-label="Tutup"><X/></button>
           <div className="card-icon"><ShieldCheck size={22}/></div>
-          <div className="eyebrow">KONTROL DATA KAMU</div>
+          <div className="eyebrow"> KAMU</div>
           <h2 id="consent-title">Kamu yang memilih.</h2>
           <p className="modal-intro">Oke.</p>
           <label>Nama panggilan</label><input value={nickname} maxLength={40} onChange={e=>setNickname(e.target.value)}/>
