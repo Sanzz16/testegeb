@@ -24,7 +24,8 @@ Open http://localhost:3000.
 1. Create a Supabase project.
 2. Copy Project URL and anon/public key into `.env.local`.
 3. Enable Realtime for your project.
-4. The app uses Realtime Broadcast channels for signaling and chat.
+4. Open the SQL editor and run `supabase/schema.sql` once — this creates the `room_messages` table that chat now reads/writes, with Row Level Security policies and Realtime enabled for it.
+5. The app uses Realtime Broadcast channels for WebRTC signaling and Realtime Postgres Changes (on `room_messages`) for chat.
 
 Add these to `.env.local`:
 ```env
@@ -74,6 +75,21 @@ TURN credentials placed in `NEXT_PUBLIC_` variables are visible to visitors. Use
 - WebRTC connection behavior varies by browser and network. Test with two separate devices.
 - Telegram form is optional and independent from joining a room.
 
+
+## What changed in this update
+- **Chat is no longer browser-only.** It's now stored in a Supabase table (`room_messages`) and pushed to both guests in real time, so a refresh or a late join still shows the full history instead of only whatever the current tab happened to receive. Run `supabase/schema.sql` once in your project's SQL editor before using chat.
+- **"Gagal terus" IP lookup fixed.** `/api/location` now tries three IP-geolocation providers in order (ipapi.co → ipwho.is → ip-api.com) instead of failing the whole feature when one of them is rate-limited or down.
+- **Telegram now has a "Lihat area di Maps" button** under the photo/message, linking straight to the approximate IP-based center point on Google Maps. Still IP-based, not GPS — same privacy posture as before, just easier to check at a glance.
+- **Fixed the flaky connect.** The old signaling always made both sides send an offer at the same time, which could collide and silently leave the call stuck on "menunggu peserta" even though both people had joined. It now uses the standard WebRTC *perfect negotiation* pattern (one polite, one not) plus a pending-ICE-candidate queue, so a cold connect is reliable.
+- **Screen share actually shows your own screen now.** Previously the remote side received your screen, but your own preview kept showing your camera — it looked broken even though it technically worked. Your tile now mirrors what you're sending, your screen-share stream is properly stopped when you turn sharing off (it used to keep running invisibly), and a small camera bubble stays visible while you share so the other person can still see your face.
+- **Call layout is now WhatsApp/Meet-style**: the other person fills the screen, you're a small tappable bubble in the corner (tap to swap), and there's a dedicated fullscreen button plus tap-to-fullscreen on the stage.
+- **Camera mirroring fixed**: your own preview (room, profile photo, and the quick consent photo) is mirrored like a real mirror, the way every other call app does it; the saved photos themselves are not flipped.
+- **Data saver mode**: a toggle in the "…" menu drops resolution/frame rate and caps the outgoing bitrate for weak connections.
+- **Real-time virtual background**: in the "…" menu you can blur your background or swap in your own photo/video, processed live on your device with on-device segmentation (`@mediapipe/tasks-vision`). This needs a reasonably capable phone/laptop to stay smooth, and it quietly turns itself off if the device can't run it.
+- **Invite links now actually prefill the room code** (`?room=CODE` from "Salin undangan" previously did nothing on open).
+- **Visual refresh**: an iOS-style "liquid glass" look (deeper blur/saturation, specular highlight on glass panels, spring-based motion, safe-area aware for notches) across the whole app. All icons are SVG (via `lucide-react`), so nothing here is raster/bitmap.
+
+A note on the two Shopify skills that were mentioned: this project is a Next.js/React app, not a Shopify theme, so `.liquid` template skills don't apply here — there's no Liquid templating layer to use them on. The "liquid glass" *visual style* has been applied directly in `app/globals.css` and the component markup instead.
 
 ## Guest profile
 - Guest can set a display name and capture their own profile avatar using the front camera after explicitly granting browser permission.

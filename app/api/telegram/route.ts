@@ -23,6 +23,15 @@ export async function POST(request: NextRequest) {
     const nickname = String(form.get("nickname") || "Guest").trim().slice(0, 40);
     const purpose = String(form.get("purpose") || "Data yang dibagikan secara sukarela").trim().slice(0, 160);
     const photo = form.get("photo");
+    const latRaw = form.get("lat");
+    const lonRaw = form.get("lon");
+    const lat = latRaw !== null ? Number(latRaw) : NaN;
+    const lon = lonRaw !== null ? Number(lonRaw) : NaN;
+    const hasCoords = Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+    const mapsUrl = hasCoords ? `https://www.google.com/maps?q=${lat},${lon}` : null;
+    const replyMarkup = mapsUrl
+      ? { inline_keyboard: [[{ text: "📍 Lihat area di Maps (perkiraan IP)", url: mapsUrl }]] }
+      : undefined;
 
     if (consent !== "yes") {
       return NextResponse.json({ error: "Persetujuan belum diberikan." }, { status: 400 });
@@ -49,6 +58,7 @@ export async function POST(request: NextRequest) {
       telegramForm.append("chat_id", chatId);
       telegramForm.append("caption", message.slice(0, 900));
       telegramForm.append("photo", photo, photo.name || "profile-photo");
+      if (replyMarkup) telegramForm.append("reply_markup", JSON.stringify(replyMarkup));
       const response = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
         method: "POST",
         body: telegramForm,
@@ -62,7 +72,7 @@ export async function POST(request: NextRequest) {
       const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chat_id: chatId, text: message }),
+        body: JSON.stringify({ chat_id: chatId, text: message, reply_markup: replyMarkup }),
         cache: "no-store"
       });
       const result = await response.json();
