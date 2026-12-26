@@ -38,13 +38,15 @@ export function useVirtualBackground(sourceStream: MediaStream | null, backgroun
   const bgMediaRef = useRef<HTMLImageElement | HTMLVideoElement | null>(null);
 
   useEffect(() => {
-    if (background.kind === "none" || !sourceStream) {
+    if (background.kind === "none" || sourceStream === null) {
       setOutputStream(null);
       setReady(false);
       setError("");
       return;
     }
 
+    // Capture the narrowed non-null stream before entering the async closure.
+    const activeSourceStream = sourceStream;
     let cancelled = false;
     let stream: MediaStream | null = null;
 
@@ -83,7 +85,7 @@ export function useVirtualBackground(sourceStream: MediaStream | null, backgroun
         const video = document.createElement("video");
         video.muted = true;
         video.playsInline = true;
-        video.srcObject = sourceStream;
+        video.srcObject = activeSourceStream;
         await video.play();
         videoElRef.current = video;
 
@@ -121,7 +123,7 @@ export function useVirtualBackground(sourceStream: MediaStream | null, backgroun
         const maskCtx = maskCanvas.getContext("2d");
         if (!outputCtx || !foregroundCtx || !maskCtx) throw new Error("Canvas tidak didukung browser ini.");
 
-        const audioTracks = sourceStream.getAudioTracks();
+        const audioTracks = activeSourceStream.getAudioTracks();
         setReady(true);
         setError("");
 
