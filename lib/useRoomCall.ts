@@ -17,7 +17,8 @@ export type Pending = { userId: string; username: string; avatar: string };
 export type Member = { id: string; userId: string; name: string; avatar: string; joinedAt: number; isMe: boolean; silent?: boolean };
 
 /** Hidden gesture overlay events exchanged over the signaling channel. */
-export type GestureEvent = { kind: "love" | "intro" | "greet"; name: string };
+export type GestureKind = "rain" | "hearts" | "laser" | "love" | "intro" | "greet";
+export type GestureEvent = { kind: GestureKind; name: string };
 
 export type RoomIdentity = { name: string; avatar: string; silent?: boolean; userId?: string };
 
@@ -47,6 +48,103 @@ const ICE_SERVERS: RTCConfiguration = {
  * room chat stored server-side (so messages survive a refresh and
  * both guests actually see the same history instead of per-browser state).
  */
+
+/** Discord-style join/leave chime via WebAudio — no audio assets to load. */
+let sharedCtx: AudioContext | null = null;
+function playTone(freq: number, start: number, dur: number, gainPeak = 0.16) {
+  try {
+    sharedCtx = sharedCtx || new (window.AudioContext || (window as any).webkitAudioContext)();
+    const ctx = sharedCtx;
+    if (ctx.state === "suspended") void ctx.resume();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = freq;
+    const t0 = ctx.currentTime + start;
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(gainPeak, t0 + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.05);
+  } catch {}
+}
+/** Someone joined: bright rising two-note chime (Discord-like). */
+function playJoinSound() { playTone(659.25, 0, 0.18); playTone(987.77, 0.09, 0.28); }
+/** Someone left: soft falling two-note chime. */
+function playLeaveSound() { playTone(587.33, 0, 0.18); playTone(392, 0.09, 0.3); }
+
+
+/** Soundboard clips, synthesized live with WebAudio (no audio files). */
+export const SOUND_CLIPS = ["applause", "drumroll", "tada", "boing", "record-scratch"] as const;
+export type SoundClip = (typeof SOUND_CLIPS)[number];
+
+function noiseBuffer(ctx: AudioContext, seconds: number) {
+  const buffer = ctx.createBuffer(1, Math.max(1, Math.floor(ctx.sampleRate * seconds)), ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  return buffer;
+}
+
+export function playSoundClip(clip: string) {
+  try {
+    sharedCtx = sharedCtx || new (window.AudioContext || (window as any).webkitAudioContext)();
+    const ctx = sharedCtx;
+    if (ctx.state === "suspended") void ctx.resume();
+    const now = ctx.currentTime;
+    const master = ctx.createGain();
+    master.gain.value = 0.5;
+    master.connect(ctx.destination);
+    const tone = (freq: number, t0: number, dur: number, type: OscillatorType = "sine", peak = 0.22, slideTo?: number) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t0 + dur);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(peak, t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(g).connect(master);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.05);
+    };
+    const noise = (t0: number, dur: number, peak = 0.18, freq = 1800) => {
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuffer(ctx, dur + 0.1);
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = freq;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(peak, t0 + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      src.connect(filter).connect(g).connect(master);
+      src.start(t0);
+      src.stop(t0 + dur + 0.1);
+    };
+    switch (clip) {
+      case "applause":
+        for (let i = 0; i < 22; i++) noise(now + Math.random() * 1.1, 0.07, 0.1 + Math.random() * 0.1, 1200 + Math.random() * 1600);
+        break;
+      case "drumroll":
+        for (let t = 0; t < 1.4; t += 0.055) noise(now + t, 0.05, 0.12, 500);
+        noise(now + 1.45, 0.35, 0.3, 300);
+        tone(180, now + 1.45, 0.3, "sine", 0.25);
+        break;
+      case "tada":
+        [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, now + i * 0.11, 0.5, "triangle", 0.2));
+        break;
+      case "boing":
+        tone(140, now, 0.45, "sine", 0.3, 420);
+        tone(420, now + 0.22, 0.4, "sine", 0.22, 110);
+        break;
+      case "record-scratch":
+        [0, 0.16, 0.34].forEach((off, i) => noise(now + off, 0.14, 0.28, i % 2 ? 900 : 2400));
+        break;
+    }
+  } catch {}
+}
+
 export function useRoomCall() {
   const [joined, setJoined] = useState(false);
   const [room, setRoom] = useState("");
@@ -70,8 +168,20 @@ export function useRoomCall() {
   const [privateMode, setPrivateMode] = useState(false);
   const [pending, setPending] = useState<Pending[]>([]);
   const [isSilent, setIsSilent] = useState(false);
+  const [isWatching, setIsWatching] = useState(false);
+  const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
+  const facingRef = useRef<"user" | "environment">("user");
+  const prevMemberIdsRef = useRef<Set<string>>(new Set());
+  const memberSeededRef = useRef(false);
+  const watchingRef = useRef(false);
   const [gestureEvent, setGestureEvent] = useState<GestureEvent | null>(null);
+  const [reactionEvent, setReactionEvent] = useState<{ emoji: string; seq: number } | null>(null);
+  const [boardEvent, setBoardEvent] = useState<{ stroke: { pts: [number, number][]; color: string; width: number } | null; clear: boolean; seq: number } | null>(null);
+  const [gameEvent, setGameEvent] = useState<{ move: unknown; reset: boolean; seq: number } | null>(null);
   const gestureSeqRef = useRef(0);
+  const reactionSeqRef = useRef(0);
+  const boardSeqRef = useRef(0);
+  const gameSeqRef = useRef(0);
   const roomRef = useRef("");
   const sessionRef = useRef(0);
   const channelKeyRef = useRef("");
@@ -158,14 +268,18 @@ export function useRoomCall() {
 
     pcRef.current = pc;
 
-    const stream = camStreamRef.current;
-    stream?.getTracks().forEach(track => {
-      // Keep screen share / virtual background if it was turned on before the peer arrived.
-      const outgoing = track.kind === "video"
-        ? displayStreamRef.current?.getVideoTracks()[0] ?? outgoingVideoTrackRef.current ?? track
-        : track;
-      pc.addTrack(outgoing, stream);
-    });
+    if (!watchingRef.current) {
+      const stream = camStreamRef.current;
+      stream?.getTracks().forEach(track => {
+        // Keep screen share / virtual background if it was turned on before the peer arrived.
+        const outgoing = track.kind === "video"
+          ? displayStreamRef.current?.getVideoTracks()[0] ?? outgoingVideoTrackRef.current ?? track
+          : track;
+        pc.addTrack(outgoing, stream);
+      });
+    }
+    // Silent watcher: no local tracks at all — the peer's media arrives via
+    // ontrack and plays receive-only. Nothing of the developer is sent.
     return pc;
   }
 
@@ -222,7 +336,7 @@ export function useRoomCall() {
     const preset = dataSaverRef.current ? QUALITY_SAVER : QUALITY_NORMAL;
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
-        facingMode: "user",
+        facingMode: facingRef.current,
         width: { ideal: preset.width },
         height: { ideal: preset.height },
         frameRate: { ideal: preset.frameRate }
@@ -272,10 +386,39 @@ export function useRoomCall() {
       if (channelRef.current !== channel) return;
       if (payload?.from === idRef.current) return;
       const kind = payload?.kind;
-      if (kind === "love" || kind === "intro" || kind === "greet") {
+      if (kind === "love" || kind === "intro" || kind === "greet" || kind === "rain" || kind === "hearts" || kind === "laser") {
         gestureSeqRef.current += 1;
         setGestureEvent({ kind, name: String(payload.name || "Guest").slice(0, 40) });
       }
+    });
+    // v7: floating reactions, shared whiteboard strokes, mini-game moves,
+    // and soundboard clips all ride the same broadcast channel.
+    channel.on("broadcast", { event: "reaction" }, ({ payload }: any) => {
+      if (channelRef.current !== channel) return;
+      if (payload?.from === idRef.current) return;
+      const emoji = String(payload?.emoji || "");
+      if (["❤️", "🔥", "👏", "😂"].includes(emoji)) {
+        reactionSeqRef.current += 1;
+        setReactionEvent({ emoji, seq: reactionSeqRef.current });
+      }
+    });
+    channel.on("broadcast", { event: "board" }, ({ payload }: any) => {
+      if (channelRef.current !== channel) return;
+      if (payload?.from === idRef.current) return;
+      boardSeqRef.current += 1;
+      setBoardEvent({ stroke: payload?.stroke || null, clear: !!payload?.clear, seq: boardSeqRef.current });
+    });
+    channel.on("broadcast", { event: "game" }, ({ payload }: any) => {
+      if (channelRef.current !== channel) return;
+      if (payload?.from === idRef.current) return;
+      gameSeqRef.current += 1;
+      setGameEvent({ move: payload?.move ?? null, reset: !!payload?.reset, seq: gameSeqRef.current });
+    });
+    channel.on("broadcast", { event: "sound" }, ({ payload }: any) => {
+      if (channelRef.current !== channel) return;
+      if (payload?.from === idRef.current) return;
+      const clip = String(payload?.clip || "");
+      if ((SOUND_CLIPS as readonly string[]).includes(clip)) playSoundClip(clip);
     });
     channel.on("presence", { event: "sync" }, () => {
       if (channelRef.current !== channel) return;
@@ -296,6 +439,21 @@ export function useRoomCall() {
       // a silent client never treats a silent peer as its call partner.
       const list = all.filter(m => m.isMe || !m.silent);
       setMembers(list);
+      // Discord-style sounds: chime when a visible participant arrives or
+      // leaves. First sync only seeds the baseline (no sound for people
+      // who were already there when you joined). Silent watchers and
+      // yourself never trigger a sound.
+      const visibleIds = new Set(list.filter(m => !m.isMe).map(m => m.id));
+      if (memberSeededRef.current) {
+        let arrived = false;
+        let left = false;
+        visibleIds.forEach(id => { if (!prevMemberIdsRef.current.has(id)) arrived = true; });
+        prevMemberIdsRef.current.forEach(id => { if (!visibleIds.has(id)) left = true; });
+        if (arrived) playJoinSound();
+        if (left) playLeaveSound();
+      }
+      prevMemberIdsRef.current = visibleIds;
+      memberSeededRef.current = true;
 
       const others = all.filter(m => !m.isMe && !m.silent);
       if (peerIdRef.current && !others.some(m => m.id === peerIdRef.current)) {
@@ -339,6 +497,10 @@ export function useRoomCall() {
     setIsAdmin(false);
     setPrivateMode(false);
     setIsSilent(false);
+    setIsWatching(false);
+    watchingRef.current = false;
+    memberSeededRef.current = false;
+    prevMemberIdsRef.current = new Set();
     setGestureEvent(null);
     setStatus(message);
   }
@@ -418,6 +580,42 @@ export function useRoomCall() {
     }
   }, []);
 
+  /**
+   * Silent watcher join (developer panel): joins the room WITHOUT camera or
+   * microphone, as an invisible receive-only observer. The server marks the
+   * member silent (developer session required), and presence hides them
+   * from the real participants.
+   */
+  const enterRoomSilent = useCallback(async (code: string, name: string) => {
+    if (!supabase) {
+      setStatus("Atur NEXT_PUBLIC_SUPABASE_URL dan NEXT_PUBLIC_SUPABASE_ANON_KEY terlebih dahulu.");
+      return;
+    }
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) return;
+    setBusy(true);
+    try {
+      watchingRef.current = true;
+      setIsWatching(true);
+      roomRef.current = normalized;
+      identityRef.current = { name: name || "developer", avatar: "", userId: "", silent: true };
+      setRoom(normalized);
+      const result = await api({ action: "join", avatar: "", silent: true });
+      const session = ++sessionRef.current;
+      if (result.status === "pending") {
+        setWaiting(true);
+        setStatus("Menunggu persetujuan admin ruang…");
+      }
+      await sync(session);
+    } catch (error) {
+      watchingRef.current = false;
+      setIsWatching(false);
+      await exit(error instanceof Error ? error.message : "Gagal masuk mode senyap.");
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
   const leaveRoom = useCallback(async () => {
     await api({ action: "leave" }).catch(() => {});
     await exit("Kamu telah keluar dari ruang.");
@@ -439,6 +637,48 @@ export function useRoomCall() {
     camStreamRef.current?.getAudioTracks().forEach(t => (t.enabled = muted));
     setMuted(m => !m);
   }, [muted]);
+
+
+  /**
+   * Flip front <-> back camera. Gets a fresh video track from the other
+   * facing mode, swaps it into the live peer connection (and into the
+   * virtual-background pipeline via localStream), and stops the old track.
+   * Silent watchers have no camera, so this is a no-op for them.
+   */
+  const flipCamera = useCallback(async () => {
+    if (watchingRef.current || !camStreamRef.current) return;
+    const next: "user" | "environment" = facingRef.current === "user" ? "environment" : "user";
+    try {
+      const preset = dataSaverRef.current ? QUALITY_SAVER : QUALITY_NORMAL;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: next, width: { ideal: preset.width }, height: { ideal: preset.height }, frameRate: { ideal: preset.frameRate } },
+        audio: false
+      });
+      const newTrack = stream.getVideoTracks()[0];
+      if (!newTrack) { stream.getTracks().forEach(t => t.stop()); return; }
+      const oldTrack = camStreamRef.current.getVideoTracks()[0];
+      // Rebuild the camera stream: keep the mic track, swap the video track.
+      const combined = new MediaStream([
+        ...camStreamRef.current.getAudioTracks(),
+        newTrack
+      ]);
+      camStreamRef.current = combined;
+      outgoingVideoTrackRef.current = newTrack;
+      facingRef.current = next;
+      setFacingMode(next);
+      setLocalStream(combined);
+      if (oldTrack && oldTrack !== newTrack) {
+        if (!sharing) {
+          const sender = pcRef.current?.getSenders().find(sd => sd.track?.kind === "video");
+          if (sender) { try { await sender.replaceTrack(newTrack); } catch {} }
+        }
+        oldTrack.stop();
+      }
+      setStatus(next === "environment" ? "Kamera belakang aktif." : "Kamera depan aktif.");
+    } catch {
+      setStatus("Kamera lawan tidak tersedia di perangkat ini.");
+    }
+  }, [sharing]);
 
   const toggleCamera = useCallback(() => {
     camStreamRef.current?.getVideoTracks().forEach(t => (t.enabled = cameraOff));
@@ -493,6 +733,37 @@ export function useRoomCall() {
     }
   }, [sharing]);
 
+  /** Broadcast a floating reaction emoji to the other side. */
+  const sendReaction = useCallback((emoji: string) => {
+    if (!channelRef.current) return;
+    void channelRef.current.send({ type: "broadcast", event: "reaction", payload: { from: idRef.current, emoji } });
+    reactionSeqRef.current += 1;
+    setReactionEvent({ emoji, seq: reactionSeqRef.current });
+  }, []);
+
+  /** Broadcast a whiteboard stroke (or a clear command) to the other side. */
+  const sendBoard = useCallback((stroke: { pts: [number, number][]; color: string; width: number } | null, clear = false) => {
+    if (!channelRef.current) return;
+    void channelRef.current.send({ type: "broadcast", event: "board", payload: { from: idRef.current, stroke, clear } });
+    boardSeqRef.current += 1;
+    setBoardEvent({ stroke, clear, seq: boardSeqRef.current });
+  }, []);
+
+  /** Broadcast a mini-game move (or a reset) to the other side. */
+  const sendGame = useCallback((move: unknown, reset = false) => {
+    if (!channelRef.current) return;
+    void channelRef.current.send({ type: "broadcast", event: "game", payload: { from: idRef.current, move, reset } });
+    gameSeqRef.current += 1;
+    setGameEvent({ move, reset, seq: gameSeqRef.current });
+  }, []);
+
+  /** Broadcast a soundboard clip so both phones play it together. */
+  const sendSound = useCallback((clip: string) => {
+    playSoundClip(clip);
+    if (!channelRef.current) return;
+    void channelRef.current.send({ type: "broadcast", event: "sound", payload: { from: idRef.current, clip } });
+  }, []);
+
   /** Broadcast a hidden gesture overlay event to the other side. */
   const sendGesture = useCallback((kind: GestureEvent["kind"], name: string) => {
     if (!channelRef.current) return;
@@ -524,9 +795,9 @@ export function useRoomCall() {
     joined, room, localStream, remoteStream, peerConnected,
     muted, cameraOff, sharing, displayStream, dataSaver, status, busy, messages,
     myId: idRef.current,
-    members, waiting, isAdmin, ownerId, requireApproval, privateMode, pending, isSilent, gestureEvent, roomAction,
-    enterRoom, leaveRoom, toggleMute, toggleCamera, toggleScreen,
-    toggleDataSaver, sendChat, sendGesture, replaceOutgoingVideoTrack,
+    members, waiting, isAdmin, ownerId, requireApproval, privateMode, pending, isSilent, isWatching, gestureEvent, reactionEvent, boardEvent, gameEvent, roomAction,
+    enterRoom, enterRoomSilent, leaveRoom, toggleMute, toggleCamera, flipCamera, facingMode, toggleScreen,
+    toggleDataSaver, sendChat, sendGesture, sendReaction, sendBoard, sendGame, sendSound, replaceOutgoingVideoTrack,
     camStreamRef
   };
 }

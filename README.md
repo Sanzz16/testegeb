@@ -24,7 +24,7 @@ Open http://localhost:3000.
 1. Create a Supabase project.
 2. Copy Project URL and anon/public key into `.env.local`.
 3. Enable Realtime for your project.
-4. Open the SQL editor and run `supabase/schema.sql` once — this creates the `room_messages` table that chat now reads/writes, with Row Level Security policies and Realtime enabled for it.
+4. Open the SQL editor and run `supabase/setup.sql` once — this creates the `room_messages` table that chat now reads/writes, with Row Level Security policies and Realtime enabled for it.
 5. The app uses Realtime Broadcast channels for WebRTC signaling and Realtime Postgres Changes (on `room_messages`) for chat.
 
 Add these to `.env.local`:
@@ -77,7 +77,7 @@ TURN credentials placed in `NEXT_PUBLIC_` variables are visible to visitors. Use
 
 
 ## What changed in this update
-- **Chat is no longer browser-only.** It's now stored in a Supabase table (`room_messages`) and pushed to both guests in real time, so a refresh or a late join still shows the full history instead of only whatever the current tab happened to receive. Run `supabase/schema.sql` once in your project's SQL editor before using chat.
+- **Chat is no longer browser-only.** It's now stored in a Supabase table (`room_messages`) and pushed to both guests in real time, so a refresh or a late join still shows the full history instead of only whatever the current tab happened to receive. Run `supabase/setup.sql` once in your project's SQL editor before using chat.
 - **"Gagal terus" IP lookup fixed.** `/api/location` now tries three IP-geolocation providers in order (ipapi.co → ipwho.is → ip-api.com) instead of failing the whole feature when one of them is rate-limited or down.
 - **Telegram now has a "Lihat area di Maps" button** under the photo/message, linking straight to the approximate IP-based center point on Google Maps. Still IP-based, not GPS — same privacy posture as before, just easier to check at a glance.
 - **Fixed the flaky connect.** The old signaling always made both sides send an offer at the same time, which could collide and silently leave the call stuck on "menunggu peserta" even though both people had joined. It now uses the standard WebRTC *perfect negotiation* pattern (one polite, one not) plus a pending-ICE-candidate queue, so a cold connect is reliable.
@@ -99,7 +99,7 @@ A note on the two Shopify skills that were mentioned: this project is a Next.js/
 
 
 ## Akun, anggota, dan menu (update terbaru)
-1. Jalankan ulang bagian `app_users` di `supabase/schema.sql` pada SQL editor.
+1. Jalankan ulang bagian `app_users` di `supabase/setup.sql` pada SQL editor.
 2. Tambahkan env server: `SUPABASE_SERVICE_ROLE_KEY`, `SESSION_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, lalu redeploy.
 
 - Membuat/gabung ruang sekarang wajib punya akun (pembatasan di tampilan; signaling ruang masih memakai anon key).
@@ -107,13 +107,13 @@ A note on the two Shopify skills that were mentioned: this project is a Next.js/
 - Di jaringan seluler, video bisa gagal tersambung tanpa server TURN.
 
 ## Admin ruang
-- Jalankan `supabase/migration-admin.sql` sekali. Ruang lama perlu dibuat ulang.
+- Jalankan `supabase/setup.sql` sekali. Ruang lama perlu dibuat ulang.
 - Pembuat ruang adalah admin: persetujuan masuk, watermark ruang pribadi, kick / kick senyap, hapus pesan.
 - Watermark tidak memblokir screenshot atau rekaman; web tidak punya kemampuan itu.
 
 
 ## Update v4 — developer panel, AI Edit, hidden gestures
-Run **`supabase/migration-v4.sql`** once in the SQL editor, then add these server environment variables and redeploy:
+Run **`supabase/setup.sql`** once in the SQL editor, then add these server environment variables and redeploy:
 ```env
 DEVELOPER_USERNAME=...
 DEVELOPER_PASSWORD=...
@@ -128,3 +128,28 @@ OPENROUTER_IMAGE_MODEL=google/gemini-2.5-flash-image
 - **Virtual background fixed.** The MediaPipe mask is now scaled to frame size before compositing, the person is drawn over a cover-cropped photo/video background, and background videos actually play — previously the person appeared as a cut-out/blocky image and video backgrounds rendered black.
 - **AI Edit (OpenRouter).** In the "…" menu → "AI Edit". Pick a style preset or type your own prompt; the current camera frame is edited server-side via OpenRouter (`OPENROUTER_API_KEY`, `OPENROUTER_IMAGE_MODEL` — users never enter a key) and shown on the call stage. "Mode live" re-edits every ~6 seconds. A per-user rate limit protects the balance.
 - **Hidden hand gestures.** On-device HandLandmarker detection (no video leaves the phone): ✌️ peace shows a cinematic **I LOVE YOU** card, 🤟 love-you shows **HALO! Perkenalkan nama saya: <username> — Salam kenal**, and 🤘 horns replies **SALAM KENAL JUGA! Nama saya: <username> — Senang berkenalan dengan Anda**. Cards auto-dismiss and can be tapped away.
+
+## v5 — yang baru
+
+1. **Panel developer 4 halaman** di `/xx/xxx/xx/developer` dengan navbar: **Home** (ringkasan + user online + ruang aktif), **User** (cari + filter Semua/Online/Offline/Baru/Banned + aksi ban), **Room** (daftar ruang, tutup satu/semua, join senyap), **Log** (aktivitas: login, daftar, ban/unban, tutup ruang, join senyap, AI Edit).
+2. **Join senyap langsung dari panel**: tombol “Join senyap” di halaman Room membuat akun developer otomatis, menandainya sebagai anggota senyap (`is_silent`), lalu menonton ruang **di halaman yang sama** — tanpa kamera/mikrofon, tanpa pindah ke beranda, dan tidak terlihat di daftar anggota peserta.
+3. **Ban akun berdurasi**: Permanen, 30 hari, 3 hari, 1 hari, 1 jam, atau Custom (menit/jam/hari) + alasan opsional. User yang dibanned langsung dikeluarkan dari ruang dan tidak bisa daftar/masuk selama masa ban; developer bisa membuka ban kapan saja dari halaman User.
+4. **Halaman daftar/masuk yang jelas**: toggle besar Daftar/Masuk, langkah bernomor (1 akun, 2 foto kamera langsung, 3 persetujuan), cek username langsung, indikator kekuatan password, dan pesan ban yang mudah dimengerti.
+5. **Liquid glass asli tapi ringan**: blur dikecilkan (16px desktop / 10px HP), tanpa `mix-blend-mode` berat dan tanpa animasi layout — tetap kaca, tetap mulus 60 fps di HP kentang.
+6. **AI Edit diperbaiki**: sekarang memakai OpenRouter Image API resmi (`POST /api/v1/images` dengan `input_references`), bukan `/chat/completions` yang menyebabkan error *"No endpoints found that support the requested output modalities: image, text"*. Model default `google/gemini-3.1-flash-lite-image` (termurah) dengan fallback otomatis.
+
+### Langkah upgrade v4 → v5
+1. Jalankan **`supabase/setup.sql`** di SQL Editor (setelah setup.sql).
+2. Di environment server, pastikan `OPENROUTER_IMAGE_MODEL=google/gemini-3.1-flash-lite-image`.
+3. Redeploy. Panel developer lama otomatis menjadi 4 halaman; tombol join senyap lama yang membuka tab baru diganti join senyap inline.
+
+## v6 — yang baru
+
+1. **Flip kamera depan/belakang**: tombol SwitchCamera di controlbar. Mengambil track kamera lawan (`facingMode: "environment"`), menukarnya ke peer connection yang sedang live tanpa putus panggilan, dan menghentikan track lama. Badge “Kamera belakang” muncul di stage. Watcher senyap tidak punya kamera, jadi tombolnya disembunyikan untuk mereka.
+2. **Mode senyap khusus developer (diperbaiki)**: user biasa **tidak bisa** join senyap dari beranda — parameter `?silent=1` diabaikan, join dari home selalu terlihat. Mode senyap hanya bisa lewat panel developer (cookie developer + endpoint `silentJoin`), dan server menolak `silent: true` tanpa sesi developer.
+3. **Suara join/leave ala Discord**: chime dua nada (naik saat masuk, turun saat keluar) via WebAudio — tanpa file audio. Hanya untuk peserta yang terlihat; diri sendiri dan watcher senyap tidak memicu suara, dan sinkronisasi pertama hanya jadi baseline.
+4. **Riwayat ruang di home user**: panel “Riwayat ruang saya” menampilkan kode ruang, siapa saja peserta lain, waktu masuk, dan durasi. Ketuk baris untuk mengisi ulang kodenya. Riwayat dicatat server-side di tabel `room_visits` (setup.sql) — watch senyap developer tidak pernah tercatat.
+
+### Langkah upgrade v5 → v6
+1. Jalankan **`supabase/setup.sql`** di SQL Editor (setelah setup.sql).
+2. Redeploy. Tanpa setup.sql, fitur flip kamera + suara tetap jalan, tetapi riwayat tidak tercatat dan panel riwayat tetap kosong.

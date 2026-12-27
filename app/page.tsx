@@ -9,11 +9,15 @@ import {
   Video, VideoOff, Mic, MicOff, MonitorUp, PhoneOff, Copy, ShieldCheck,
   Send, DoorOpen, MessageCircle, Users, Sparkles,
   Camera, X, CheckCircle2, Maximize, Minimize, MoreHorizontal,
-  Trash2, Gauge, ImageUp, Wand2, Wifi, EyeOff
+  Trash2, Gauge, ImageUp, Wand2, Wifi, EyeOff, SwitchCamera, History, Clock3,
+  Camera as CameraIcon, Gamepad2, PenTool, Volume2, Timer
 } from "lucide-react";
 import Sheet from "@/components/Sheet";
 import GestureOverlay from "@/components/GestureOverlay";
 import AiEditPanel from "@/components/AiEditPanel";
+import ReactionLayer from "@/components/ReactionLayer";
+import SharedBoard from "@/components/SharedBoard";
+import MiniGame from "@/components/MiniGame";
 import AuthCard, { type Account } from "@/components/AuthCard";
 
 function makeCode() {
@@ -24,6 +28,27 @@ function Watermark() {
   return <div className="watermark" aria-hidden="true">
     {Array.from({ length: 24 }, (_, i) => <span key={i}>PRIVAT ROOM BY SECURITY</span>)}
   </div>;
+}
+
+
+type RoomVisit = {
+  id: string; code: string; owner: string;
+  joinedAt: string; leftAt: string | null; durationSec: number | null;
+  participants: { username: string; avatar: string; isOwner: boolean }[];
+};
+
+function fmtDuration(sec: number | null) {
+  if (sec == null) return "sedang berlangsung";
+  if (sec < 60) return `${sec} detik`;
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `${m} menit`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem ? `${h} jam ${rem} menit` : `${h} jam`;
+}
+
+function fmtWhen(iso: string) {
+  return new Date(iso).toLocaleString("id-ID", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
 export default function Home() {
@@ -47,7 +72,12 @@ export default function Home() {
   const [aiOpen, setAiOpen] = useState(false);
   const [aiImage, setAiImage] = useState<string | null>(null);
   const [gestureSeq, setGestureSeq] = useState(0);
-  const [silentMode, setSilentMode] = useState(false);
+  const [visits, setVisits] = useState<RoomVisit[]>([]);
+  const [panelOpen, setPanelOpen] = useState<"none" | "game" | "board" | "sound">("none");
+  const [callSecs, setCallSecs] = useState(0);
+  const [shotFlash, setShotFlash] = useState(false);
+  const [historyReady, setHistoryReady] = useState(false);
+  const [banNotice, setBanNotice] = useState("");
 
   const [moreOpen, setMoreOpen] = useState(false);
   const [bgPickerOpen, setBgPickerOpen] = useState(false);
@@ -70,8 +100,8 @@ export default function Home() {
     const params = new URLSearchParams(window.location.search);
     const fromLink = params.get("room");
     if (fromLink) setRoomInput(fromLink.toUpperCase());
-    // Developer "Join senyap": ?silent=1 watches a room invisibly.
-    if (params.get("silent") === "1") setSilentMode(true);
+    // v6: mode senyap HANYA lewat panel developer (cookie developer).
+    // Link ?silent=1 dari beranda sengaja diabaikan untuk user biasa.
   }, []);
 
   useEffect(() => {
@@ -94,10 +124,22 @@ export default function Home() {
   useEffect(() => {
     fetch("/api/auth", { cache: "no-store" })
       .then(r => r.json())
-      .then(d => { if (d.user) applyAccount(d.user); })
+      .then(d => { if (d.user) applyAccount(d.user); else if (d.banned && d.banMessage) setBanNotice(d.banMessage); })
       .catch(() => {})
       .finally(() => setAuthReady(true));
   }, []);
+
+
+  // v6: "Riwayat ruang saya" — past rooms with participants + duration.
+  const loadHistory = async () => {
+    try {
+      const res = await fetch("/api/room?action=history", { cache: "no-store" });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(d.visits)) { setVisits(d.visits); setHistoryReady(!!d.historyReady); }
+    } catch {}
+  };
+
+  useEffect(() => { if (account && !call.joined) void loadHistory(); }, [account, call.joined]);
 
   // Online presence for the developer panel (logged-in users only).
   useEffect(() => {
@@ -136,7 +178,9 @@ export default function Home() {
 
   async function goToRoom(code: string, isCreator: boolean) {
     const identity = await roomIdentity();
-    await call.enterRoom(code, isCreator, { ...identity, silent: silentMode });
+    // v6: home page joins are ALWAYS normal (visible) joins. Silent mode
+    // exists only in the developer panel, guarded by the developer session.
+    await call.enterRoom(code, isCreator, { ...identity, silent: false });
   }
 
   const selectedMember = call.members.find(m => m.id === memberId);
@@ -159,6 +203,51 @@ export default function Home() {
   useEffect(() => {
     if (!call.joined) { setMoreOpen(false); setMembersOpen(false); setMemberId(""); }
   }, [call.joined]);
+
+  // v7: call-duration timer — starts when the peer connects, resets on leave.
+  useEffect(() => {
+    if (!call.peerConnected) return;
+    setCallSecs(0);
+    const t = setInterval(() => setCallSecs(x => x + 1), 1000);
+    return () => clearInterval(t);
+  }, [call.peerConnected]);
+  const callTimer = `${String(Math.floor(callSecs / 60)).padStart(2, "0")}:${String(callSecs % 60).padStart(2, "0")}`;
+
+  // v7: screenshot of the current stage frame, saved to the phone gallery.
+  async function takeScreenshot() {
+    const video = bigStreamIsLocal ? smallVideoRef.current || bigVideoRef.current : bigVideoRef.current;
+    const el = (video?.srcObject ? video : bigVideoRef.current) as HTMLVideoElement | null;
+    if (!el || !el.videoWidth) { setNotice("Video belum siap untuk screenshot."); return; }
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = el.videoWidth;
+      canvas.height = el.videoHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "rgba(255,255,255,.95)";
+      ctx.font = `600 ${Math.round(canvas.height * 0.035)}px sans-serif`;
+      ctx.fillText(`Rooms · ${callTimer}`, canvas.width * 0.04, canvas.height * 0.07);
+      const blob = await new Promise<Blob | null>(r => canvas.toBlob(r, "image/jpeg", 0.85));
+      if (!blob) return;
+      const file = new File([blob], `rooms-${Date.now()}.jpg`, { type: "image/jpeg" });
+      setShotFlash(true);
+      setTimeout(() => setShotFlash(false), 350);
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: "Screenshot Rooms" }).catch(() => {});
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = file.name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+      }
+      setNotice("Screenshot tersimpan 📸");
+    } catch {
+      setNotice("Gagal menyimpan screenshot.");
+    }
+  }
 
   // What the big "stage" element shows: the peer if present, otherwise your own camera.
   const stageIsRemote = !!call.remoteStream;
@@ -341,7 +430,7 @@ export default function Home() {
           <p>Buat ruang pribadi dan bagikan kode hanya kepada orang yang kamu undang.</p>
           <div className="feature-row"><span><ShieldCheck/> Ruang dengan kode</span><span><Users/> Maksimal 2 peserta</span></div>
         </div>
-        {!authReady ? <div className="join-card glass">Memuat…</div> : !account ? <AuthCard onDone={applyAccount}/> :
+        {!authReady ? <div className="join-card glass">Memuat…</div> : banNotice ? <div className="join-card glass ban-card"><h2>Akun dibanned</h2><p>{banNotice}</p><button className="secondary full" onClick={() => setBanNotice("")}>Mengerti</button></div> : !account ? <AuthCard onDone={applyAccount} onBanned={setBanNotice}/> :
         call.waiting ? <div className="join-card glass">
           <h2>Menunggu admin ruang</h2>
           <p>Permintaan kamu untuk masuk ke ruang {call.room} sudah dikirim. Jangan tutup halaman ini.</p>
@@ -367,6 +456,24 @@ export default function Home() {
             Buat ruang baru <Sparkles size={16}/>
           </button>
           <div className="privacy-note"><ShieldCheck size={15}/> Kamera dan mikrofon hanya aktif setelah kamu mengizinkan browser.</div>
+          {account && historyReady && visits.length > 0 && (
+            <div className="history-box">
+              <div className="history-head"><History size={15}/> Riwayat ruang saya</div>
+              {visits.slice(0, 5).map(v => (
+                <button key={v.id} className="history-row" onClick={() => setRoomInput(v.code)} title="Isi kode ruang ini">
+                  <span className="history-code">{v.code}</span>
+                  <span className="history-main">
+                    <b>{v.participants.length ? v.participants.map(p => p.username).join(", ") : "Sendirian"}</b>
+                    <small>{fmtWhen(v.joinedAt)} · <Clock3 size={11}/> {fmtDuration(v.durationSec)}</small>
+                  </span>
+                  <span className="history-avatars">
+                    {v.participants.slice(0, 3).map((p, i) => p.avatar ? <img key={i} src={p.avatar} alt=""/> : <span key={i} className="avatar-placeholder">{p.username[0]?.toUpperCase()}</span>)}
+                  </span>
+                </button>
+              ))}
+              <small className="history-hint">Ketuk riwayat untuk mengisi ulang kodenya.</small>
+            </div>
+          )}
           {call.status && <div className="status">{call.status}</div>}
           {notice && <div className="notice">{notice}</div>}
           <button className="text-button" onClick={() => void logout()}>Keluar dari akun {account.username}</button>
@@ -426,9 +533,17 @@ export default function Home() {
           {call.sharing && (
             <div className="sharing-badge"><MonitorUp size={13}/> Kamu berbagi layar</div>
           )}
+          {!call.sharing && call.facingMode === "environment" && (
+            <div className="sharing-badge"><SwitchCamera size={13}/> Kamera belakang</div>
+          )}
           {call.peerConnected && (
             <div className="connection-badge"><Wifi size={12}/> Terhubung</div>
           )}
+          {call.peerConnected && (
+            <div className="call-timer"><Timer size={12}/> {callTimer}</div>
+          )}
+          {shotFlash && <div className="shot-flash" aria-hidden="true" />}
+          <ReactionLayer event={call.reactionEvent} />
           {call.privateMode && <Watermark/>}
           {aiImage && bigStreamIsLocal && <img className="ai-stage-image" src={aiImage} alt="Hasil AI Edit" />}
           <GestureOverlay event={call.gestureEvent} seq={gestureSeq} />
@@ -440,9 +555,19 @@ export default function Home() {
         <div className="controlbar glass">
           <button className={call.muted ? "control active" : "control"} onClick={call.toggleMute}>{call.muted ? <MicOff/> : <Mic/>}</button>
           <button className={call.cameraOff ? "control active" : "control"} onClick={call.toggleCamera}>{call.cameraOff ? <VideoOff/> : <Camera/>}</button>
+          {!call.isWatching && <button className="control" onClick={() => void call.flipCamera()} aria-label="Ganti kamera depan/belakang" title={call.facingMode === "user" ? "Kamera depan — ketuk untuk kamera belakang" : "Kamera belakang — ketuk untuk kamera depan"}><SwitchCamera/></button>}
           <button className={call.sharing ? "control active" : "control"} onClick={() => void call.toggleScreen()}><MonitorUp/></button>
+          <button className={aiOpen ? "control active" : "control"} onClick={() => setAiOpen(o => !o)} aria-label="AI Edit" title="AI Edit (OpenRouter)"><Sparkles/></button>
           <button className={moreOpen ? "control active" : "control"} onClick={() => setMoreOpen(o => !o)} aria-label="Menu lainnya"><MoreHorizontal/></button>
+          <button className="control" onClick={() => void takeScreenshot()} aria-label="Screenshot" title="Screenshot"><CameraIcon/></button>
           <button className="control hangup" onClick={() => void call.leaveRoom()}><PhoneOff/></button>
+        </div>
+
+        <div className="reaction-bar glass" aria-label="Reaksi melayang">
+          {["❤️", "🔥", "👏", "😂"].map(e => (
+            <button key={e} type="button" onClick={() => call.sendReaction(e)} aria-label={`Kirim reaksi ${e}`}>{e}</button>
+          ))}
+          <span className="reaction-bar-hint">ketuk = kirim ke layar temanmu</span>
         </div>
 
         <div className="chat-card glass">
@@ -486,6 +611,15 @@ export default function Home() {
               </button>
               <button onClick={() => { setAiOpen(true); setMoreOpen(false); }}>
                 <Sparkles size={15}/> AI Edit (OpenRouter)
+              </button>
+              <button onClick={() => { setPanelOpen("game"); setMoreOpen(false); }}>
+                <Gamepad2 size={15}/> Mini game berdua (suit)
+              </button>
+              <button onClick={() => { setPanelOpen("board"); setMoreOpen(false); }}>
+                <PenTool size={15}/> Papan gambar bersama
+              </button>
+              <button onClick={() => { setPanelOpen("sound"); setMoreOpen(false); }}>
+                <Volume2 size={15}/> Soundboard
               </button>
               <button onClick={() => { setMoreOpen(false); toggleFullscreen(); }}>
                 {fullscreen ? <Minimize size={15}/> : <Maximize size={15}/>} {fullscreen ? "Keluar layar penuh" : "Layar penuh"}
@@ -563,6 +697,36 @@ export default function Home() {
           <p className="small-legal">Gunakan foto milikmu sendiri. Jangan mengunggah foto orang lain tanpa persetujuan mereka.</p>
         </section>
       </div>}
+
+      <Sheet open={panelOpen === "game" && call.joined} onClose={() => setPanelOpen("none")} label="Mini game berdua">
+        <h3 className="sheet-title">Suit berdua ✊✋✌️</h3>
+        <MiniGame
+          remoteEvent={call.gameEvent}
+          onMove={m => call.sendGame(m)}
+          onReset={() => call.sendGame(null, true)}
+          myName={nickname || account?.username || "Kamu"}
+          peerName={call.members.find(m => !m.isMe)?.name || "Teman"}
+        />
+      </Sheet>
+
+      <Sheet open={panelOpen === "board" && call.joined} onClose={() => setPanelOpen("none")} label="Papan gambar bersama">
+        <h3 className="sheet-title">Papan gambar bersama 🎨</h3>
+        <SharedBoard
+          remoteEvent={call.boardEvent}
+          onStroke={stroke => call.sendBoard(stroke)}
+          onClear={() => call.sendBoard(null, true)}
+        />
+      </Sheet>
+
+      <Sheet open={panelOpen === "sound" && call.joined} onClose={() => setPanelOpen("none")} label="Soundboard">
+        <h3 className="sheet-title">Soundboard 🔊</h3>
+        <div className="sound-grid">
+          {([["applause", "👏 Tepuk tangan"], ["drumroll", "🥁 Drumroll"], ["tada", "🎉 Tadaaa"], ["boing", "🌀 Boing"], ["record-scratch", "🎧 Scratch"]] as const).map(([clip, label]) => (
+            <button key={clip} type="button" className="sound-btn" onClick={() => call.sendSound(clip)}>{label}</button>
+          ))}
+        </div>
+        <p className="board-hint" style={{ marginTop: 10 }}>Suara bunyi di kedua HP sekaligus.</p>
+      </Sheet>
 
       <AiEditPanel
         open={aiOpen}

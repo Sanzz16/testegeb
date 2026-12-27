@@ -3,22 +3,26 @@
 import { useEffect, useRef } from "react";
 
 /**
- * On-device hand gesture detection with MediaPipe HandLandmarker.
+ * On-device two-hand gesture detection with MediaPipe HandLandmarker.
  *
- * Detects three hidden gestures from the live camera feed:
- * - ✌️ peace  (index + middle up, ring + pinky down)      -> "love"
- * - 🤟 love-you (thumb + index + pinky up, middle + ring down) -> "intro"
- * - 🤘 horns (index + pinky up, middle + ring + thumb down)    -> "greet"
+ * Pose vocabulary (mirrors the reference video, in order):
+ * - 👎👎 both thumbs DOWN                       -> "rain"  (hujan)
+ * - 🫶 both hands forming a HEART (thumbs+index
+ *   touching across hands, other fingers curled) -> "hearts" (hati raksasa)
+ * - 🤘🤘 BOTH hands horns                       -> "laser" (lampu konser)
+ * - ✌️ peace (one hand)                          -> "love"
+ * - 🤟 love-you (one hand)                       -> "intro"
+ * - 🤘 horns (one hand)                          -> "greet"
  *
  * Runs entirely on the device (no video leaves the phone), throttled to
- * ~8 inferences/second, and fires once per gesture with a 2.5s cooldown so
- * holding a pose does not spam the other side. Falls back silently when
- * the model cannot load.
+ * ~8 inferences/second, numHands: 2. Falls back silently without a model.
  */
+export type GestureKind = "rain" | "hearts" | "laser" | "love" | "intro" | "greet";
+
 export function useGestureDetect(
   stream: MediaStream | null,
   enabled: boolean,
-  onGesture: (kind: "love" | "intro" | "greet") => void
+  onGesture: (kind: GestureKind) => void
 ) {
   const cbRef = useRef(onGesture);
   cbRef.current = onGesture;
@@ -48,7 +52,7 @@ export function useGestureDetect(
               delegate: "GPU"
             },
             runningMode: "VIDEO",
-            numHands: 1
+            numHands: 2
           });
         }
         if (cancelled) return;
@@ -56,15 +60,44 @@ export function useGestureDetect(
         const lm = landmarkerRef.current;
 
         const fingerUp = (pts: any[], tip: number, pip: number) => pts[tip].y < pts[pip].y;
-        const classify = (pts: any[]) => {
+        const dist = (a: any, b: any) => Math.hypot(a.x - b.x, a.y - b.y);
+
+        // Per-hand pose flags.
+        const handFlags = (pts: any[]) => {
           const index = fingerUp(pts, 8, 6);
           const middle = fingerUp(pts, 12, 10);
           const ring = fingerUp(pts, 16, 14);
           const pinky = fingerUp(pts, 20, 18);
-          const thumb = Math.abs(pts[4].x - pts[17].x) > Math.abs(pts[3].x - pts[17].x);
-          if (index && middle && !ring && !pinky) return "love" as const; // ✌️
-          if (thumb && index && pinky && !middle && !ring) return "intro" as const; // 🤟
-          if (index && pinky && !middle && !ring && !thumb) return "greet" as const; // 🤘
+          const thumbSide = Math.abs(pts[4].x - pts[17].x) > Math.abs(pts[3].x - pts[17].x);
+          const thumbDown = pts[4].y > pts[2].y + 0.04 && !fingerUp(pts, 4, 2);
+          const curled = [8, 12, 16, 20].every(t => !fingerUp(pts, t, t - 2));
+          const horns = index && pinky && !middle && !ring;
+          return { index, middle, ring, pinky, thumbSide, thumbDown, curled, horns };
+        };
+
+        const classify = (hands: any[][]): GestureKind | null => {
+          if (!hands.length) return null;
+          const flags = hands.map(handFlags);
+
+          if (hands.length === 2) {
+            const [a, b] = hands;
+            const [fa, fb] = flags;
+            // 👎👎 — kedua jempol ke bawah (video: sebelum efek hujan)
+            if (fa.thumbDown && fb.thumbDown) return "rain";
+            // 🤘🤘 — kedua tangan horns (video: sebelum lampu laser)
+            if (fa.horns && fb.horns) return "laser";
+            // 🫶 — hati dua tangan: jempol berhadapan berdekatan, index
+            // berhadapan berdekatan, jari lain menekuk (video: hati raksasa)
+            const thumbClose = dist(a[4], b[4]) < 0.09;
+            const indexClose = dist(a[8], b[8]) < 0.11;
+            if (thumbClose && indexClose && fa.curled && fb.curled) return "hearts";
+          }
+
+          // Satu tangan (atau pose dominan satu tangan)
+          const f = flags[0];
+          if (f.index && f.middle && !f.ring && !f.pinky) return "love"; // ✌️
+          if (f.thumbSide && f.index && f.pinky && !f.middle && !f.ring) return "intro"; // 🤟
+          if (f.horns) return "greet"; // 🤘
           return null;
         };
 
@@ -75,9 +108,9 @@ export function useGestureDetect(
             lastInfer = now;
             try {
               const result = lm.detectForVideo(video, now);
-              const landmarks = result?.landmarks?.[0];
-              if (landmarks) {
-                const kind = classify(landmarks);
+              const hands = (result?.landmarks || []).filter((h: any) => h && h.length >= 21);
+              if (hands.length) {
+                const kind = classify(hands);
                 if (kind && now - lastFire.current > 2500) {
                   lastFire.current = now;
                   cbRef.current(kind);

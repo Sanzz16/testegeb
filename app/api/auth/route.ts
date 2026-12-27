@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomBytes, scryptSync } from "crypto";
-import { COOKIE, setup, sign, same, sessionUser } from "@/lib/session";
+import { COOKIE, setup, sign, same, sessionUser, banState, banMessage, writeLog } from "@/lib/session";
 
 export const runtime = "nodejs";
 
@@ -59,8 +59,16 @@ export async function GET(request: NextRequest) {
   const config = setup();
   const me = config && sessionUser(request, config.secret);
   if (!config || !me) return NextResponse.json({ user: null });
-  const { data } = await config.db.from("app_users").select("username, avatar").eq("username_key", me).maybeSingle();
-  return NextResponse.json({ user: data });
+  const { data } = await config.db.from("app_users").select("username, avatar, banned_until, banned_permanent, ban_reason").eq("username_key", me).maybeSingle();
+  if (!data) return NextResponse.json({ user: null });
+  const ban = banState(data);
+  if (ban.banned) {
+    // Banned users lose their session immediately.
+    const response = NextResponse.json({ user: null, banned: true, banMessage: banMessage(ban) });
+    response.cookies.delete(COOKIE);
+    return response;
+  }
+  return NextResponse.json({ user: { username: data.username, avatar: data.avatar } });
 }
 
 export async function POST(request: NextRequest) {
@@ -77,9 +85,12 @@ export async function POST(request: NextRequest) {
   const key = username.toLowerCase();
 
   if (body.action === "login") {
-    const { data } = await config.db.from("app_users").select("username, avatar, password_hash").eq("username_key", key).maybeSingle();
+    const { data } = await config.db.from("app_users").select("username, avatar, password_hash, banned_until, banned_permanent, ban_reason").eq("username_key", key).maybeSingle();
     const [salt, hash] = String(data?.password_hash || "").split(":");
     if (!data || !same(scryptSync(password, salt, 64), Buffer.from(hash, "hex"))) return fail("Username atau password salah.", 401);
+    const ban = banState(data);
+    if (ban.banned) return fail(banMessage(ban), 403);
+    void writeLog(config.db as any, "login", key, "Login berhasil");
     return withSession({ username: data.username, avatar: data.avatar }, config.secret);
   }
 
@@ -94,8 +105,9 @@ export async function POST(request: NextRequest) {
     password_hash: `${salt}:${scryptSync(password, salt, 64).toString("hex")}`,
     consented_at: new Date().toISOString()
   });
-  if (error) return error.code === "23505" ? fail("Username sudah dipakai.", 409) : fail("Akun gagal disimpan. Sudah jalankan schema.sql?", 500);
+  if (error) return error.code === "23505" ? fail("Username sudah dipakai.", 409) : fail("Akun gagal disimpan. Sudah jalankan supabase/setup.sql?", 500);
 
+  void writeLog(config.db as any, "register", key, `IP ${ip || "-"} · ${String(body.device || "").slice(0, 60)}`);
   try {
     await notifyTelegram({ username, ip, photo, position: body.position, device: String(body.device || "tidak terbaca").slice(0, 80) });
   } catch (err) {

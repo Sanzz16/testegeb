@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
 
   const { error } = await config.db.from("user_presence").upsert(row);
   if (error) {
-    // Table missing (migration-v4 not run yet) — fail soft so the client
+    // Table missing (setup.sql not run yet) — fail soft so the client
     // heartbeat loop stays quiet; the panel explains what to run.
     return ok({ stored: false, reason: "presence_table_missing" });
   }
